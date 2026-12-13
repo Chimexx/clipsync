@@ -88,18 +88,24 @@ class ClipWatchService : Service() {
 
     // ---- triggers ----------------------------------------------------------
     private fun startLogcat() {
-        if (checkSelfPermission(android.Manifest.permission.READ_LOGS) != PackageManager.PERMISSION_GRANTED) return
+        if (checkSelfPermission(android.Manifest.permission.READ_LOGS) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "logcat reader not started: READ_LOGS not granted"); return
+        }
         Thread({
             try {
                 val p = ProcessBuilder("logcat", "-v", "brief", "-T", "1", "ClipboardService:*", "*:S").redirectErrorStream(true).start()
                 logcat = p
+                Log.i(TAG, "logcat reader started (on Android 13+ you must tap Allow on the log-access prompt)")
+                var first = true
                 p.inputStream.bufferedReader().useLines { lines ->
                     for (l in lines) {
                         if (!running) break
+                        if (first) { first = false; Log.i(TAG, "logcat reader is receiving lines") }
                         if (l.contains("Denying clipboard access to $packageName")) scheduleGrab()
                     }
                 }
-            } catch (_: Exception) { /* logcat gone; the listener still works */ }
+                Log.w(TAG, "logcat reader ended, exit=${runCatching { p.waitFor() }.getOrNull()}")
+            } catch (e: Exception) { Log.w(TAG, "logcat reader failed: $e") }
         }, "logcat-watch").apply { isDaemon = true }.start()
     }
 
