@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        android.util.Log.i("ClipSync", "boot/update broadcast ${intent.action}; auto=${Cfg.of(ctx).auto}")
         if (Cfg.of(ctx).auto) ClipWatchService.start(ctx)
         Watchdog.schedule(ctx)
     }
@@ -27,7 +28,7 @@ class BootReceiver : BroadcastReceiver() {
 class Watchdog(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
         val c = applicationContext
-        if (Cfg.of(c).auto && !ClipWatchService.isAlive(c)) ClipWatchService.start(c)
+        if (Cfg.of(c).auto) ClipWatchService.start(c)
         return Result.success()
     }
 

@@ -199,7 +199,8 @@ class ClipWatchService : Service() {
         private const val ID = 1
 
         fun start(ctx: Context) {
-            try { ContextCompat.startForegroundService(ctx, Intent(ctx, ClipWatchService::class.java)) } catch (_: Exception) { /* background start refused */ }
+            try { ContextCompat.startForegroundService(ctx, Intent(ctx, ClipWatchService::class.java)) }
+            catch (e: Exception) { Log.w(TAG, "could not start watcher: $e") }
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, ClipWatchService::class.java)) }
         fun isAlive(ctx: Context): Boolean = System.currentTimeMillis() - Cfg.of(ctx).beat < 150_000
