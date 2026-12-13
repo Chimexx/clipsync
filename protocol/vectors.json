@@ -1,0 +1,34 @@
+{
+  "masterHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "encKeyHex": "eb69d9d34e48644401c42f0232ab10ad8ac9c3aa350bab8a89de2cd80a25c3cb",
+  "fpKeyHex": "d11d176927305f526913bbdd55517723b33b40c2b86496e53b16953bd4893506",
+  "cases": [
+    {
+      "text": "hello",
+      "id": "clip-0",
+      "from": "dev0",
+      "ts": 1700000000000,
+      "fp": "8f311814e12ab33187eb3f70cf4f3dd3",
+      "nonceHex": "6465666768696a6b6c6d6e6f",
+      "blob": "AWRlZmdoaWprbG1ub1o58kfLGZmubPBpPRHYsYpjODLHLQ"
+    },
+    {
+      "text": "Zürich ✓ 日本語 😀",
+      "id": "clip-1",
+      "from": "dev1",
+      "ts": 1700000000001,
+      "fp": "daf55db6ebdcc633d5085ceae15fab18",
+      "nonceHex": "65666768696a6b6c6d6e6f70",
+      "blob": "AWVmZ2hpamtsbW5vcHRsxVupKyMZ36aj0hHKtZeXbnl9LUGmpqICyIimNA4EE6pcYZfRCnOa_g"
+    },
+    {
+      "text": "line1\nline2\ttab",
+      "id": "clip-2",
+      "from": "dev2",
+      "ts": 1700000000002,
+      "fp": "b1c28a5096ce68707403b6cb39417ca7",
+      "nonceHex": "666768696a6b6c6d6e6f7071",
+      "blob": "AWZnaGlqa2xtbm9wcc6nYKOCfn5qnG2vxpqwcBhdRqS_S4Zrde9HzJ1LMKs"
+    }
+  ]
+}

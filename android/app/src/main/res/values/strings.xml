@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClipSync</string>
+    <string name="tile_label">Clip sync</string>
+    <string name="fgs_subtype">Watches for clipboard changes so copies sync to the Mac without a tap.</string>
+</resources>

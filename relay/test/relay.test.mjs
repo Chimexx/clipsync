@@ -1,0 +1,124 @@
+// Integration test: runs against `wrangler dev` started by this file.
+import { spawn } from "node:child_process";
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import WebSocket from "ws";
+
+const PORT = 8799;
+const base = `http://127.0.0.1:${PORT}`;
+let dev;
+const hex = (n) => randomBytes(n).toString("hex");
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const b64u = (n) => randomBytes(n).toString("base64url");
+
+async function call(user, path, { method = "GET", token, body } = {}) {
+  const r = await fetch(base + path, {
+    method,
+    headers: { "x-user": user, ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let j = null; try { j = await r.json(); } catch {}
+  return { status: r.status, body: j };
+}
+
+before(async () => {
+  dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--local", "--persist-to", ".wrangler-test"],
+    { stdio: "ignore", env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" } });
+  const deadline = Date.now() + 90000;
+  for (;;) {
+    try { if ((await fetch(base + "/")).ok) break; } catch {}
+    if (Date.now() > deadline) throw new Error("wrangler did not start");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+});
+after(() => { dev?.kill("SIGKILL"); });
+
+async function pairUp() {
+  const user = hex(16);
+  const mac = { id: hex(16), token: b64u(32) };
+  const phone = { id: hex(16), token: b64u(32) };
+  const pairToken = hex(16);
+  let r = await call(user, "/v1/pair/start", { method: "POST", body: { device: mac.id, tokenHash: sha(mac.token), pairTokenHash: sha(pairToken) } });
+  assert.equal(r.status, 200);
+  r = await call(user, "/v1/pair/complete", { method: "POST", body: { pairToken: "wrong", device: phone.id, tokenHash: sha(phone.token) } });
+  assert.equal(r.status, 403);
+  r = await call(user, "/v1/pair/complete", { method: "POST", body: { pairToken, device: phone.id, tokenHash: sha(phone.token) } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.mac, mac.id);
+  r = await call(user, "/v1/pair/complete", { method: "POST", body: { pairToken, device: hex(16), tokenHash: sha("x") } });
+  assert.equal(r.status, 403, "pair token is single use");
+  return { user, mac, phone };
+}
+
+test("auth required, new user cannot be hijacked", async () => {
+  const { user, mac } = await pairUp();
+  assert.equal((await call(user, "/v1/pending")).status, 401);
+  assert.equal((await call(user, "/v1/pending", { token: "nope" })).status, 401);
+  const r = await call(user, "/v1/pair/start", { method: "POST", body: { device: hex(16), tokenHash: sha("evil"), pairTokenHash: sha("p") } });
+  assert.equal(r.status, 401);
+  const ok = await call(user, "/v1/pair/start", { method: "POST", token: mac.token, body: { device: mac.id, tokenHash: sha(mac.token), pairTokenHash: sha("p2") } });
+  assert.equal(ok.status, 200);
+});
+
+test("phone to mac: websocket delivery, ack deletes", async () => {
+  const { user, mac, phone } = await pairUp();
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/connect?u=${user}`, { headers: { authorization: `Bearer ${mac.token}` } });
+  const got = [];
+  ws.on("message", (m) => got.push(JSON.parse(String(m))));
+  await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
+  const clip = { id: "clip-" + hex(6), ts: Date.now(), fp: hex(16), blob: "AAAA" };
+  const r = await call(user, "/v1/clips", { method: "POST", token: phone.token, body: clip });
+  assert.equal(r.status, 202); assert.equal(r.body.dup, false);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(got.length, 1);
+  assert.equal(got[0].id, clip.id); assert.equal(got[0].from, phone.id);
+  // Not echoed back to sender
+  assert.deepEqual((await call(user, "/v1/pending", { token: phone.token })).body.clips, []);
+  // Still pending for the Mac until acked
+  assert.equal((await call(user, "/v1/pending", { token: mac.token })).body.clips.length, 1);
+  ws.send(JSON.stringify({ type: "ack", ids: [clip.id] }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal((await call(user, "/v1/pending", { token: mac.token })).body.clips.length, 0);
+  ws.close();
+});
+
+test("mac to phone: waits until phone collects and acks", async () => {
+  const { user, mac, phone } = await pairUp();
+  const clip = { id: "clip-" + hex(6), ts: Date.now(), fp: hex(16), blob: "BBBB" };
+  assert.equal((await call(user, "/v1/clips", { method: "POST", token: mac.token, body: clip })).status, 202);
+  const p = await call(user, "/v1/pending", { token: phone.token });
+  assert.equal(p.body.clips.length, 1);
+  assert.equal(p.body.clips[0].blob, "BBBB");
+  // Another device's ack cannot delete it
+  await call(user, "/v1/ack", { method: "POST", token: mac.token, body: { ids: [clip.id] } });
+  assert.equal((await call(user, "/v1/pending", { token: phone.token })).body.clips.length, 1);
+  const a = await call(user, "/v1/ack", { method: "POST", token: phone.token, body: { ids: [clip.id] } });
+  assert.equal(a.body.deleted, 1);
+  assert.equal((await call(user, "/v1/pending", { token: phone.token })).body.clips.length, 0);
+});
+
+test("duplicates: same fp within 10 s and same id are dropped", async () => {
+  const { user, mac, phone } = await pairUp();
+  const fp = hex(16);
+  const a = { id: "clip-" + hex(6), ts: 1, fp, blob: "CCCC" };
+  assert.equal((await call(user, "/v1/clips", { method: "POST", token: phone.token, body: a })).body.dup, false);
+  const b = { id: "clip-" + hex(6), ts: 2, fp, blob: "CCCC" };
+  assert.equal((await call(user, "/v1/clips", { method: "POST", token: phone.token, body: b })).body.dup, true);
+  const c = { id: a.id, ts: 3, fp: hex(16), blob: "DDDD" };
+  assert.equal((await call(user, "/v1/clips", { method: "POST", token: phone.token, body: c })).body.dup, true);
+  assert.equal((await call(user, "/v1/pending", { token: mac.token })).body.clips.length, 1);
+});
+
+test("re-pairing replaces the phone and clears pending clips", async () => {
+  const { user, mac, phone } = await pairUp();
+  const clip = { id: "clip-" + hex(6), ts: 1, fp: hex(16), blob: "EEEE" };
+  await call(user, "/v1/clips", { method: "POST", token: mac.token, body: clip });
+  const pairToken = hex(16);
+  await call(user, "/v1/pair/start", { method: "POST", token: mac.token, body: { device: mac.id, tokenHash: sha(mac.token), pairTokenHash: sha(pairToken) } });
+  const phone2 = { id: hex(16), token: b64u(32) };
+  const r = await call(user, "/v1/pair/complete", { method: "POST", body: { pairToken, device: phone2.id, tokenHash: sha(phone2.token) } });
+  assert.equal(r.status, 200);
+  assert.equal((await call(user, "/v1/pending", { token: phone.token })).status, 401, "old phone locked out");
+  assert.equal((await call(user, "/v1/pending", { token: phone2.token })).body.clips.length, 0);
+});

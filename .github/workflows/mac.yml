@@ -1,0 +1,22 @@
+name: Mac helper (manual)
+
+# Manual only: macOS runner minutes cost extra on private repos. Run it to check the Swift
+# code compiles and its tests pass, or to get a built ClipSync.app without Xcode.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: mac
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+      - run: ./build-app.sh
+      - run: ditto -c -k --keepParent ClipSync.app ClipSync-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipsync-mac
+          path: mac/ClipSync-mac.zip
