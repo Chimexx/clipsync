@@ -15,10 +15,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.TimeUnit
 
 /**
  * Auto mode. Runs in the :watch process with no UI code.
@@ -37,6 +44,9 @@ class ClipWatchService : Service() {
     private var overlay: View? = null
     private var lastGrab = 0L
     @Volatile private var running = false
+    private var socket: WebSocket? = null
+    private var socketDelay = 2_000L
+    private val http = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
 
     private val listener = ClipboardManager.OnPrimaryClipChangedListener { scheduleGrab() }
     private val beat = object : Runnable {
@@ -57,7 +67,9 @@ class ClipWatchService : Service() {
         cm = getSystemService(ClipboardManager::class.java).also { it.addPrimaryClipChangedListener(listener) }
         running = true
         beat.run()
+        Log.i(TAG, "watcher started; READ_LOGS=${checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED} overlay=${Settings.canDrawOverlays(this)}")
         startLogcat()
+        openSocket()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -67,7 +79,9 @@ class ClipWatchService : Service() {
         cm?.removePrimaryClipChangedListener(listener)
         main.removeCallbacksAndMessages(null)
         logcat?.destroy()
+        socket?.cancel()
         removeOverlay()
+        Log.i(TAG, "watcher stopped")
         Cfg.of(this).beat = 0
         super.onDestroy()
     }
@@ -89,7 +103,36 @@ class ClipWatchService : Service() {
         }, "logcat-watch").apply { isDaemon = true }.start()
     }
 
+    // ---- live connection to the relay: Mac copies arrive without opening the app -----
+    private fun openSocket() {
+        if (!running) return
+        val cfg = Cfg.of(this)
+        val relay = cfg.relay; val user = cfg.user; val token = cfg.token
+        if (relay == null || user == null || token == null) { main.postDelayed({ openSocket() }, 30_000); return }
+        val req = Request.Builder()
+            .url(relay.trimEnd('/') + "/v1/connect")
+            .header("x-user", user).header("authorization", "Bearer $token").build()
+        socket = http.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { socketDelay = 2_000; Log.i(TAG, "relay socket open"); pull() }
+            override fun onMessage(webSocket: WebSocket, text: String) { Log.i(TAG, "relay socket: clip waiting"); pull() }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { retrySocket() }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { Log.w(TAG, "relay socket failed: ${t.message}"); retrySocket() }
+        })
+    }
+
+    private fun retrySocket() {
+        if (!running) return
+        main.postDelayed({ openSocket() }, socketDelay)
+        socketDelay = minOf(socketDelay * 2, 60_000)
+    }
+
+    private fun pull() {
+        val app = applicationContext
+        Thread { ClipRepo.flush(app); val n = ClipRepo.collect(app); Log.i(TAG, "pulled $n clip(s) from relay") }.start()
+    }
+
     private fun scheduleGrab() {
+        Log.i(TAG, "clipboard event, will try to read")
         main.removeCallbacks(grab)
         main.postDelayed(grab, 300)
     }
@@ -100,7 +143,7 @@ class ClipWatchService : Service() {
     private fun grabNow() {
         val now = System.currentTimeMillis()
         if (now - lastGrab < 400 || overlay != null) return
-        if (!Settings.canDrawOverlays(this)) return
+        if (!Settings.canDrawOverlays(this)) { Log.w(TAG, "overlay permission missing; cannot read clipboard"); return }
         lastGrab = now
         val v = View(this)
         val lp = WindowManager.LayoutParams(
@@ -115,7 +158,12 @@ class ClipWatchService : Service() {
                 read = true
                 val text = ClipRepo.readLocal(this)
                 removeOverlay()
-                if (text != null) Thread { ClipRepo.send(applicationContext, text); ClipRepo.collect(applicationContext) }.start()
+                Log.i(TAG, "overlay focused; clip ${if (text == null) "not readable/empty/ours/sensitive" else "read, ${text.length} chars"}")
+                if (text != null) Thread {
+                    val sent = ClipRepo.send(applicationContext, text)
+                    Log.i(TAG, "send -> $sent")
+                    ClipRepo.collect(applicationContext)
+                }.start()
             }
         }
         try {
@@ -131,6 +179,7 @@ class ClipWatchService : Service() {
     }
 
     companion object {
+        private const val TAG = "ClipSync"
         private const val CHANNEL = "watch"
         private const val ID = 1
 
