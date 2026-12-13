@@ -122,3 +122,19 @@ test("re-pairing replaces the phone and clears pending clips", async () => {
   assert.equal((await call(user, "/v1/pending", { token: phone.token })).status, 401, "old phone locked out");
   assert.equal((await call(user, "/v1/pending", { token: phone2.token })).body.clips.length, 0);
 });
+
+test("mac to phone over the phone's own websocket (auto mode)", async () => {
+  const { user, mac, phone } = await pairUp();
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/connect?u=${user}`, { headers: { authorization: `Bearer ${phone.token}` } });
+  const got = [];
+  ws.on("message", (m) => got.push(JSON.parse(String(m))));
+  await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
+  const clip = { id: "clip-" + hex(6), ts: Date.now(), fp: hex(16), blob: "FFFF" };
+  assert.equal((await call(user, "/v1/clips", { method: "POST", token: mac.token, body: clip })).status, 202);
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(got.length, 1);
+  assert.equal(got[0].id, clip.id);
+  // The socket only announces it; the phone then fetches and acknowledges over HTTP.
+  assert.equal((await call(user, "/v1/ack", { method: "POST", token: phone.token, body: { ids: [clip.id] } })).body.deleted, 1);
+  ws.close();
+});

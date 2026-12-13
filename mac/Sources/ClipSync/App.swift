@@ -93,5 +93,6 @@ struct PairView: View {
             Button("Make a new code") { Task { await model.startPairing() } }
         }
         .padding(24).frame(width: 340)
+        .onDisappear { model.qr = nil }   // never leave the pairing code in memory after the window closes
     }
 }

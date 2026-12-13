@@ -110,7 +110,9 @@ phone copy. Android only lets the focused app read the clipboard; auto mode gets
 5. **Force-stop** ClipSync (Settings → Apps → ClipSync → Force stop) and reopen it.
 6. In the app, **Setup** tab: all three checks should be green. Tap **Battery** and allow the battery
    optimization exemption. On Xiaomi, Oppo, Vivo, Samsung and similar, also allow **autostart** for ClipSync.
-7. **Settings** tab → turn on **Auto mode**. Accept Android's one-time "Allow access to logs" prompt.
+7. **Settings** tab → turn on **Auto mode**. Android 13+ asks "Allow access to logs?"; tap **Allow one-time access**.
+   This is essential: auto mode learns about copies from the system log, so if the prompt is dismissed or times out,
+   nothing is detected. The Clips tab then shows **Needs log access** with a **Fix** button that asks again.
 8. Optional: add the **Clip sync** tile (swipe down twice → pencil → drag it in). One tap sends the clipboard and
    fetches anything waiting.
 
@@ -139,8 +141,9 @@ pasteboard items on the Mac, anything over 64 KB, anything that is not text. Cli
 are marked and never sent back.
 
 ### After a phone reboot
-Unlock the phone and wait a few seconds; auto mode restarts itself. Accept the one-time log-access prompt if it
-appears. If ClipSync is not under **Active apps**, open the app once (it restarts the watcher). The `adb`
+Unlock the phone and wait a few seconds; auto mode restarts itself. Android 13+ asks for log access again after
+every restart of the watcher; if you do not see the prompt (it can appear while the phone is locked), open ClipSync:
+opening the app restarts the watcher and re-asks. If the Clips tab shows **Needs log access**, tap **Fix**. The `adb`
 permissions, pairing and Auto mode setting all survive reboots.
 
 ### Updating
@@ -158,7 +161,7 @@ and pairing are kept). For the Mac app, pull and run `./build-app.sh` again, the
 | **Scan QR code closes the app** | Use a build from the current repo (older builds had a code-shrinking bug). |
 | **`adb: device unauthorized`** | Unlock the phone, tap Allow on the USB-debugging prompt. Still nothing: `adb kill-server`, Developer options → *Revoke USB debugging authorizations*, replug. Try File transfer mode and another cable. |
 | **Setup checks stay red** | Re-run both `adb` commands, then force-stop and reopen the app. On Xiaomi etc. enable *USB debugging (Security settings)*. |
-| **Phone copies don't reach the Mac, but Sync now works** | Auto mode is not running. See the log check below. |
+| **Phone copies don't reach the Mac, but Sync now works** | Most often Android's log-access prompt was missed. If the Clips tab shows **Needs log access**, tap **Fix** and choose *Allow one-time access*. Otherwise see the log check below. |
 | **Mac copies don't reach the phone until I open the app** | Auto mode (the live connection) is off or the watcher was stopped. Open the app; check **Active apps**. |
 | **Works for a while, then stops** | Battery optimization or autostart is limiting the app. Redo the battery exemption and allow autostart for ClipSync. |
 | **Mac asks to allow pasting (macOS 15.4+)** | Only for *Send Mac copies automatically*: System Settings → Privacy & Security → Paste from Other Apps → ClipSync → Allow. |
@@ -179,7 +182,8 @@ overlay window focus=true
 clip read, N chars
 send -> true
 ```
-`READ_LOGS=false` or `overlay=false` means the `adb` grants are missing. `overlay never got focus` means the
+`log reader check: access=false` or no `log reader is receiving lines`-style output means Android has not approved
+log access (use **Fix** in the app). `READ_LOGS=false` or `overlay=false` means the `adb` grants are missing. `overlay never got focus` means the
 phone's Android skin blocks the overlay trick (open an issue with the phone model and Android version).
 For crashes: `adb logcat -d | grep -B2 -A25 "FATAL EXCEPTION"`.
 

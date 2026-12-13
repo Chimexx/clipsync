@@ -33,13 +33,18 @@ object ClipRepo {
         return clip.getItemAt(0).coerceToText(ctx)?.toString()?.takeIf { it.isNotBlank() }
     }
 
-    /** Encrypts [text], queues it and tries to upload straight away. Returns false if skipped. */
-    fun send(ctx: Context, text: String): Boolean {
+    /**
+     * Encrypts [text], queues it and tries to upload straight away. Returns false if skipped.
+     * [fromOpen]: the text was merely sitting on the clipboard when the app opened, not freshly copied,
+     * so never resend something we already sent or received (it would overwrite the other device's clipboard).
+     */
+    fun send(ctx: Context, text: String, fromOpen: Boolean = false): Boolean {
         val cfg = Cfg.of(ctx)
         if (!cfg.paired) return false
         if (text.toByteArray().size > MAX_BYTES) return false
         val fp = Crypto.fingerprint(text)
         val now = System.currentTimeMillis()
+        if (fromOpen && (fp == cfg.lastSentFp || fp == cfg.lastRecvFp)) return false
         if (fp == cfg.lastRecvFp && now - cfg.lastRecvAt < ECHO_WINDOW_MS) return false // echo of a clip we just wrote
         if (fp == cfg.lastSentFp && now - cfg.lastSentAt < DUP_WINDOW_MS) return false
         val id = UUID.randomUUID().toString()
@@ -57,6 +62,7 @@ object ClipRepo {
     fun flush(ctx: Context): Boolean {
         val db = Db.of(ctx)
         val relay = Relay.forConfig(Cfg.of(ctx)) ?: return false
+        db.pruneOutbox(System.currentTimeMillis() - 3 * 24 * 3600 * 1000L)   // the relay would expire them anyway
         try {
             for (o in db.outbox()) if (relay.postClip(o)) db.dropOutbox(o.id)
         } catch (_: IOException) { return false }

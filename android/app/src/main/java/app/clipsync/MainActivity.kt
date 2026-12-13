@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
                     overlaySettings = {
                         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                     },
-                    setRelay = {},
+                    fixLogs = { ClipWatchService.restartLogs(this); window.decorView.postDelayed({ refresh() }, 4000) },
                     pkg = packageName,
                 ),
             )
@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
         focusedOnce = true
         val text = ClipRepo.readLocal(this) ?: return
         lifecycleScope.launch(Dispatchers.IO) {
-            if (ClipRepo.send(applicationContext, text)) withContext(Dispatchers.Main) { refresh() }
+            if (ClipRepo.send(applicationContext, text, fromOpen = true)) withContext(Dispatchers.Main) { refresh() }
         }
     }
 
@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
         ui.paired = cfg.paired
         ui.autoOn = cfg.auto
         ui.watcherAlive = ClipWatchService.isAlive(this)
+        ui.logOk = cfg.logOk
         ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
         ui.overlay = Settings.canDrawOverlays(this)
         ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
@@ -137,11 +138,13 @@ class MainActivity : ComponentActivity() {
                 else {
                     Crypto.installKeys(Crypto.unb64u(k))
                     val db = Db.of(applicationContext)
+                    val keepAuto = Cfg(db).auto
                     db.wipe()
-                    Cfg(db).apply { relay = r; user = u; this.device = device; this.token = token }
+                    Cfg(db).apply { relay = r; user = u; this.device = device; this.token = token; auto = keepAuto }
                     null
                 }
-            } catch (e: Exception) { "Could not reach the relay. Check your connection and try again." }
+            } catch (e: java.io.IOException) { "Could not reach the relay. Check your connection and try again."
+            } catch (e: Exception) { "Pairing failed (${e.javaClass.simpleName}). Make a new code on the Mac and try again." }
             withContext(Dispatchers.Main) { ui.pairing = false; ui.message = msg; refresh() }
         }
     }

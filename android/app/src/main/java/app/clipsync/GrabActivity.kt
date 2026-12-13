@@ -23,7 +23,7 @@ class GrabActivity : Activity() {
             val sent = text?.let { ClipRepo.send(app, it) } ?: false
             val got = ClipRepo.collect(app)
             runOnUiThread {
-                if (sent || got > 0) window.decorView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                if (sent || got > 0) window.decorView.performHapticFeedback((if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY))
                 finish()
                 overridePendingTransition(0, 0)
             }

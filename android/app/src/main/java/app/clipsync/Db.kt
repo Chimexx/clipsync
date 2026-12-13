@@ -47,6 +47,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
 
     fun dropOutbox(id: String) { writableDatabase.delete("outbox", "id=?", arrayOf(id)) }
 
+    /** Clips the relay would have expired anyway. */
+    fun pruneOutbox(olderThanMs: Long) { writableDatabase.delete("outbox", "created < ?", arrayOf(olderThanMs.toString())) }
+
     // ---- history (local only, newest 50) ----------------------------------
     data class Hist(val id: String, val dir: String, val text: String, val ts: Long)
 
@@ -83,6 +86,7 @@ class Cfg(private val db: Db) {
     var lastRecvAt: Long; get() = db.get("recv_at")?.toLongOrNull() ?: 0; set(v) = db.put("recv_at", v.toString())
     var lastSentFp: String?; get() = db.get("sent_fp"); set(v) = set("sent_fp", v)
     var lastSentAt: Long; get() = db.get("sent_at")?.toLongOrNull() ?: 0; set(v) = db.put("sent_at", v.toString())
+    var logOk: Boolean; get() = db.get("log_ok") == "1"; set(v) = db.put("log_ok", if (v) "1" else "0")
     var beat: Long; get() = db.get("beat")?.toLongOrNull() ?: 0; set(v) = db.put("beat", v.toString())
 
     val paired: Boolean get() = relay != null && user != null && device != null && token != null && Crypto.hasKeys()

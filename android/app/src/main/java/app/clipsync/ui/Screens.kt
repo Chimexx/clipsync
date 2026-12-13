@@ -59,6 +59,7 @@ class UiState {
     var paired by mutableStateOf(false)
     var autoOn by mutableStateOf(false)
     var watcherAlive by mutableStateOf(false)
+    var logOk by mutableStateOf(true)
     var history by mutableStateOf(emptyList<Db.Hist>())
     var readLogs by mutableStateOf(false)
     var overlay by mutableStateOf(false)
@@ -75,7 +76,7 @@ class Actions(
     val unpair: () -> Unit,
     val batterySettings: () -> Unit,
     val overlaySettings: () -> Unit,
-    val setRelay: (String) -> Unit,
+    val fixLogs: () -> Unit,
     val pkg: String,
 )
 
@@ -166,8 +167,13 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill(if (s.paired) "Paired" else "Not paired", if (s.paired) p.good else p.warn, p)
                     Pill(
-                        if (s.autoOn && s.watcherAlive) "Auto on" else if (s.autoOn) "Auto starting…" else "Auto off",
-                        if (s.autoOn && s.watcherAlive) p.good else p.sub, p,
+                        when {
+                            !s.autoOn -> "Auto off"
+                            !s.watcherAlive -> "Auto starting…"
+                            !s.logOk -> "Needs log access"
+                            else -> "Auto on"
+                        },
+                        if (s.autoOn && s.watcherAlive && s.logOk) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
                     )
                 }
                 if (!s.paired) {
@@ -176,6 +182,10 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                 } else {
                     Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile. Clips from the Mac arrive when you open the app or tap the tile.", style = T.body.copy(color = p.sub))
                     Button("Sync now", p) { a.syncNow() }
+                }
+                if (s.autoOn && s.watcherAlive && !s.logOk) {
+                    Text("Android has not approved log access, so copies are not detected. Tap Fix, then choose “Allow one-time access” when Android asks.", style = T.body.copy(color = p.warn))
+                    Button("Fix", p) { a.fixLogs() }
                 }
                 s.message?.let { Text(it, style = T.small.copy(color = p.warn)) }
             }
@@ -232,6 +242,8 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
                 Check(s.readLogs, "Log access (READ_LOGS)", p)
                 Check(s.overlay, "Draw over other apps", p)
                 Check(s.battery, "Battery optimization off", p)
+                Check(s.logOk, "Android approved log access (Android 13+ asks each time the watcher starts)", p)
+                if (s.autoOn && !s.logOk) Button("Ask for log access again", p, primary = false) { a.fixLogs() }
             }
         }
         item {
@@ -270,8 +282,8 @@ private fun SettingsScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisba
         }
         item {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.row).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Relay", style = T.h.copy(color = p.text))
-                Text("Used only the next time you scan a pairing QR code; the QR code carries the address.", style = T.small.copy(color = p.sub))
+                Text("Pairing", style = T.h.copy(color = p.text))
+                Text(if (s.paired) "Paired with your Mac. Unpairing deletes the keys and clip history from this phone; pair again with a new QR code." else "Not paired. Scan the QR code from the Mac app on the Clips tab.", style = T.small.copy(color = p.sub))
                 if (s.paired) {
                     Button(if (confirm == 0) "Unpair this phone" else "Tap again to confirm", p, primary = false) {
                         if (confirm == 0) confirm = 1 else { confirm = 0; a.unpair() }

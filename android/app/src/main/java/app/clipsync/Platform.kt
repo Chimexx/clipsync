@@ -1,5 +1,6 @@
 package app.clipsync
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -43,6 +44,7 @@ class Watchdog(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
 }
 
 /** One-tap sync: opens a transparent activity that reads the clip while focused, sends it and collects Mac clips. */
+@SuppressLint("StartActivityAndCollapseDeprecated")
 class SyncTileService : TileService() {
     override fun onStartListening() {
         val tile = qsTile ?: return
@@ -65,7 +67,7 @@ class SyncTileService : TileService() {
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         } else {
-            @Suppress("DEPRECATION") startActivityAndCollapse(intent)
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated") startActivityAndCollapse(intent) // only below Android 14
         }
     }
 }

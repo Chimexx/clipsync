@@ -142,6 +142,13 @@ final class Model: ObservableObject {
         task = t; let gen = generation
         t.resume()
         receive(t, gen)
+        // "Connected" must not wait for the first clip: a ping only completes once the handshake has.
+        t.sendPing { [weak self] err in
+            Task { @MainActor in
+                guard let self, gen == self.generation else { return }
+                if err == nil { self.connected = true; self.reconnectDelay = 1 } else { self.scheduleReconnect() }
+            }
+        }
         pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, gen == self.generation else { return }
@@ -233,7 +240,12 @@ final class Model: ObservableObject {
         guard let blob = try? ClipCrypto.seal(text, keys: keys, id: id, from: st.device, ts: ts) else { return }
         remember("→ " + text)
         Task {
-            _ = try? await http(st, "POST", "/v1/clips", body: ["id": id, "ts": ts, "fp": fp, "blob": blob])
+            // Retry a few times: the relay ignores a repeated id, so this cannot create duplicates.
+            for attempt in 0..<4 {
+                if let r = try? await http(st, "POST", "/v1/clips", body: ["id": id, "ts": ts, "fp": fp, "blob": blob]), (200..<300).contains(r.0) { return }
+                try? await Task.sleep(nanoseconds: UInt64(2 * (attempt + 1)) * 1_000_000_000)
+            }
+            self.pairError = "Could not send a clip to the relay."
         }
     }
 }
