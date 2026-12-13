@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Auto mode is on but the watcher is not running (after a reboot, or Android stopped it): start it.
+        if (Cfg.of(this).auto && !ClipWatchService.isAlive(this)) ClipWatchService.start(this)
         refresh()
         lifecycleScope.launch(Dispatchers.IO) {
             ClipRepo.flush(applicationContext)
