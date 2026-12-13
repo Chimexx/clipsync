@@ -140,25 +140,28 @@ class ClipWatchService : Service() {
     private val grab = Runnable { grabNow() }
 
     // ---- overlay read ------------------------------------------------------
+    /** Invisible 1-px window; reports when Android gives it input focus. */
+    private inner class FocusView(ctx: Context, val onFocus: () -> Unit) : View(ctx) {
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            Log.i(TAG, "overlay window focus=$hasWindowFocus")
+            if (hasWindowFocus) onFocus()
+        }
+    }
+
     private fun grabNow() {
         val now = System.currentTimeMillis()
-        if (now - lastGrab < 400 || overlay != null) return
+        if (now - lastGrab < 400) { Log.i(TAG, "grab skipped: too soon"); return }
+        if (overlay != null) { Log.i(TAG, "grab skipped: overlay already up"); return }
         if (!Settings.canDrawOverlays(this)) { Log.w(TAG, "overlay permission missing; cannot read clipboard"); return }
         lastGrab = now
-        val v = View(this)
-        val lp = WindowManager.LayoutParams(
-            1, 1,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, // focusable: no NOT_FOCUSABLE
-            PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.START; alpha = 0f }
         var read = false
-        v.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
-            if (focused && !read) {
+        val v = FocusView(this) {
+            if (!read) {
                 read = true
                 val text = ClipRepo.readLocal(this)
                 removeOverlay()
-                Log.i(TAG, "overlay focused; clip ${if (text == null) "not readable/empty/ours/sensitive" else "read, ${text.length} chars"}")
+                Log.i(TAG, "clip ${if (text == null) "not readable/empty/ours/sensitive" else "read, ${text.length} chars"}")
                 if (text != null) Thread {
                     val sent = ClipRepo.send(applicationContext, text)
                     Log.i(TAG, "send -> $sent")
@@ -166,11 +169,23 @@ class ClipWatchService : Service() {
                 }.start()
             }
         }
+        val lp = WindowManager.LayoutParams(
+            1, 1,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            // Focusable on purpose (no FLAG_NOT_FOCUSABLE) so Android treats us as the focused app.
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START; title = "ClipSync-grab" }
         try {
             getSystemService(WindowManager::class.java).addView(v, lp)
             overlay = v
-            main.postDelayed({ if (overlay === v) removeOverlay() }, 1500) // never leave it up
-        } catch (_: Exception) { overlay = null }
+            Log.i(TAG, "overlay added, waiting for focus")
+            main.postDelayed({
+                if (overlay === v) { Log.w(TAG, "overlay never got focus within 2.5 s; removing"); removeOverlay() }
+            }, 2500)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not add overlay: $e"); overlay = null
+        }
     }
 
     private fun removeOverlay() {
