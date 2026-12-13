@@ -16,13 +16,13 @@ mac/        Swift menu bar app (SwiftPM). ./build-app.sh makes ClipSync.app
 1. Create a free Cloudflare account. Note the **Account ID** (Workers & Pages overview).
 2. Create an API token from the "Edit Cloudflare Workers" template.
 3. In this repo: Settings → Secrets and variables → Actions, add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-4. Push to `main` (or run the *Relay* workflow). It tests and deploys. The Worker URL is
+4. Push to `master` (or run the *Relay* workflow). It tests and deploys. The Worker URL is
    `https://clipsync-relay.<your-subdomain>.workers.dev` (shown in the workflow log).
 
 ### 2. Android APK (GitHub Actions)
 1. Add these secrets: `KEYSTORE_B64` (base64 of the release keystore), `KEYSTORE_PASSWORD`,
    `KEY_ALIAS` (`clipsync`), and `KEY_PASSWORD`.
-2. Push to `main`. The *Android APK* workflow runs the crypto tests, builds a signed APK, and
+2. Push to `master`. The *Android APK* workflow runs the crypto tests, builds a signed APK, and
    attaches it to the **android-latest** release (also an artifact on the run).
 3. Download `ClipSync.apk` on the phone and install it. Every build uses the same key, so updates install over the old one.
 

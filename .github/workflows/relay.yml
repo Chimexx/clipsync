@@ -2,7 +2,7 @@ name: Relay
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths: ["relay/**", "protocol/**", ".github/workflows/relay.yml"]
   pull_request:
     paths: ["relay/**", "protocol/**"]
@@ -25,7 +25,7 @@ jobs:
       - run: npm test
 
       - name: Deploy to Cloudflare
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         uses: cloudflare/wrangler-action@v3
         with:
           workingDirectory: relay
