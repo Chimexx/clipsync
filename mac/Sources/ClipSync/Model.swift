@@ -2,13 +2,17 @@ import AppKit
 import Combine
 import CoreImage
 import Foundation
+import Network
 import ServiceManagement
 import ClipSyncCore
 
 /// Pasteboard marker: clips we write carry it so our own watcher (and history apps that care) can tell them apart.
 /// It is a plain custom type, NOT org.nspasteboard.TransientType/ConcealedType, so history apps still record the clip.
 let markerType = NSPasteboard.PasteboardType("com.clipsync.remote")
-private let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+/// Passwords, and text that is only on the pasteboard for a moment.
+private let privateTypes: Set<NSPasteboard.PasteboardType> = [
+    .init("org.nspasteboard.ConcealedType"), .init("org.nspasteboard.TransientType"),
+]
 
 @MainActor
 final class Model: ObservableObject {
@@ -17,6 +21,7 @@ final class Model: ObservableObject {
     @Published var qr: NSImage?
     @Published var pairError: String?
     @Published var paired = false
+    @Published var pairDone = false
     @Published var autoSend: Bool { didSet { UserDefaults.standard.set(autoSend, forKey: "autoSend"); updateWatcher() } }
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
 
@@ -31,6 +36,15 @@ final class Model: ObservableObject {
     private var lastSentFp: String?
     private var lastSentAt = Date.distantPast
     private var generation = 0
+    private var handledIds: [String] = []       // newest last; see handle()
+    private let pathMonitor = NWPathMonitor()
+    private var lastPath: String?
+    /// Without this, App Nap slows down a menu bar app's timers and network after a while.
+    private let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Clipboard sync")
+
+    private struct Outgoing { let id: String; let ts: Int64; let fp: String; let blob: String; let created: Date }
+    private var outbox: [Outgoing] = []         // waits here while offline
+    private var flushing = false
 
     init() {
         autoSend = UserDefaults.standard.bool(forKey: "autoSend")   // off by default
@@ -39,8 +53,18 @@ final class Model: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reconnect(immediately: true) }
         }
+        // After a network change the old connection is dead, but would only be noticed much later.
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let name = path.status == .satisfied ? path.availableInterfaces.map(\.name).joined(separator: ",") : nil
+            Task { @MainActor in
+                guard let self, name != self.lastPath else { return }
+                self.lastPath = name
+                if name != nil { self.reconnect(immediately: true) }
+            }
+        }
         connect()
         updateWatcher()
+        pathMonitor.start(queue: .main)
     }
 
     var relayURL: String? { state?.relay ?? UserDefaults.standard.string(forKey: "relay") }
@@ -65,12 +89,12 @@ final class Model: ObservableObject {
     }
 
     func unpair() {
-        Keychain.delete(); state = nil; paired = false; qr = nil; disconnect()
+        Keychain.delete(); state = nil; paired = false; qr = nil; outbox = []; disconnect()
     }
 
     // MARK: pairing
     func startPairing() async {
-        pairError = nil; qr = nil
+        pairError = nil; qr = nil; pairDone = false
         guard let relay = relayURL else { pairError = "Set the relay address first."; return }
         let master = ClipCrypto.randomData(32)
         let keys = ClipCrypto.derive(master: master)
@@ -78,9 +102,14 @@ final class Model: ObservableObject {
         var st = state ?? PairState(
             relay: relay, user: ClipCrypto.randomHex(16), device: ClipCrypto.randomHex(16),
             token: ClipCrypto.b64u(ClipCrypto.randomData(32)), encKey: "", fpKey: "")
-        st.encKey = ClipCrypto.b64u(keys.encData); st.fpKey = ClipCrypto.b64u(keys.fpData)
+        let pairHash = ClipCrypto.sha256Hex(pairToken)
+        if state == nil {
+            st.encKey = ClipCrypto.b64u(keys.encData); st.fpKey = ClipCrypto.b64u(keys.fpData)
+        } else {
+            st.pending = PairState.Pending(encKey: ClipCrypto.b64u(keys.encData), fpKey: ClipCrypto.b64u(keys.fpData), pairHash: pairHash)
+        }
         do {
-            let body: [String: Any] = ["device": st.device, "tokenHash": ClipCrypto.sha256Hex(st.token), "pairTokenHash": ClipCrypto.sha256Hex(pairToken)]
+            let body: [String: Any] = ["device": st.device, "tokenHash": ClipCrypto.sha256Hex(st.token), "pairTokenHash": pairHash]
             let (code, _) = try await http(st, "POST", "/v1/pair/start", body: body, authed: state != nil)
             guard code == 200 else { pairError = "The relay refused pairing (\(code))."; return }
         } catch { pairError = "Could not reach the relay."; return }
@@ -91,10 +120,11 @@ final class Model: ObservableObject {
             .init(name: "u", value: st.user), .init(name: "m", value: st.device), .init(name: "k", value: ClipCrypto.b64u(master)),
             .init(name: "t", value: pairToken), .init(name: "r", value: st.relay),
         ]
-        qr = Self.qrImage(c.string ?? "")
+        let code = Self.qrImage(c.string ?? "")
+        qr = code
         reconnect(immediately: true)
         // Hide the code after two minutes; the relay stops accepting the token then anyway.
-        Task { try? await Task.sleep(nanoseconds: 120_000_000_000); self.qr = nil }
+        Task { try? await Task.sleep(nanoseconds: 120_000_000_000); if self.qr === code { self.qr = nil } }   // not a newer code
     }
 
     static func qrImage(_ s: String) -> NSImage? {
@@ -143,16 +173,28 @@ final class Model: ObservableObject {
         t.resume()
         receive(t, gen)
         // "Connected" must not wait for the first clip: a ping only completes once the handshake has.
+        ping(t, gen)
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.ping(t, gen) }
+        }
+    }
+
+    /// A ping on a dead connection neither fails nor completes, so no answer within 12 s counts as a failure.
+    /// Otherwise the menu says "Connected" while clips pile up on the relay.
+    private func ping(_ t: URLSessionWebSocketTask, _ gen: Int) {
+        guard gen == generation else { return }
+        let timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self, gen == self.generation else { return }
+            self.scheduleReconnect()
+        }
         t.sendPing { [weak self] err in
             Task { @MainActor in
+                timeout.cancel()
                 guard let self, gen == self.generation else { return }
-                if err == nil { self.connected = true; self.reconnectDelay = 1 } else { self.scheduleReconnect() }
-            }
-        }
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, gen == self.generation else { return }
-                t.sendPing { err in if err != nil { Task { @MainActor in if gen == self.generation { self.scheduleReconnect() } } } }
+                if err != nil { self.scheduleReconnect(); return }
+                self.connected = true; self.reconnectDelay = 1
+                self.flushOutbox()
             }
         }
     }
@@ -179,16 +221,40 @@ final class Model: ObservableObject {
     }
 
     private func handle(_ s: String) {
-        guard let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], j["type"] as? String == "clip",
+        guard let j = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any], let type = j["type"] as? String else { return }
+        if type == "paired" {
+            if let p = state?.pending, j["pair"] as? String == p.pairHash { finishPairing() }
+            return
+        }
+        guard type == "clip",
               let id = j["id"] as? String, let from = j["from"] as? String, let blob = j["blob"] as? String,
               let ts = (j["ts"] as? NSNumber)?.int64Value, let keys = state?.keys else { return }
-        if let text = try? ClipCrypto.open(blob, keys: keys, id: id, from: from, ts: ts) {
-            writePasteboard(text, keys: keys)
-            remember(text)
+        // Seen before means our acknowledgement got lost. Do not put old text back on the pasteboard.
+        if !handledIds.contains(id) {
+            if let text = try? ClipCrypto.open(blob, keys: keys, id: id, from: from, ts: ts) {
+                writePasteboard(text, keys: keys)
+                remember(text)
+            } else if let next = state?.pendingKeys, let text = try? ClipCrypto.open(blob, keys: next, id: id, from: from, ts: ts) {
+                finishPairing()   // the phone already uses the new keys
+                writePasteboard(text, keys: next)
+                remember(text)
+            }
+            handledIds.append(id)
+            if handledIds.count > 500 { handledIds.removeFirst(handledIds.count - 500) }
         }
         // Acknowledge whether or not it decrypted, so a bad clip cannot pile up on the relay.
         let ack = #"{"type":"ack","ids":["\#(id)"]}"#
         task?.send(.string(ack)) { _ in }
+    }
+
+    private func finishPairing() {
+        guard var st = state else { return }
+        st.promotePending()
+        state = st
+        if !Keychain.save(st) { pairError = "Could not save keys to the Keychain." }
+        outbox = []   // encrypted for the phone that was just replaced
+        qr = nil
+        pairDone = true
     }
 
     private func remember(_ text: String) {
@@ -199,6 +265,7 @@ final class Model: ObservableObject {
     // MARK: pasteboard
     private func writePasteboard(_ text: String, keys: ClipCrypto.Keys) {
         lastRecvFp = ClipCrypto.fingerprint(text, keys: keys); lastRecvAt = Date()
+        lastSentAt = .distantPast            // the clipboards changed, so copying our last clip again is not a duplicate
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.declareTypes([.string, markerType], owner: nil)
@@ -221,7 +288,7 @@ final class Model: ObservableObject {
         guard pb.changeCount != lastChange else { return }
         lastChange = pb.changeCount
         let types = pb.types ?? []
-        if types.contains(markerType) || types.contains(concealedType) { return }   // ours, or a password manager's
+        if types.contains(markerType) || !privateTypes.isDisjoint(with: types) { return }   // ours, or a password manager's
         sendText(pb.string(forType: .string))
     }
 
@@ -232,20 +299,41 @@ final class Model: ObservableObject {
               text.utf8.count <= 65_536, let st = state, let keys = st.keys else { return }
         let fp = ClipCrypto.fingerprint(text, keys: keys)
         let now = Date()
-        if fp == lastRecvFp, now.timeIntervalSince(lastRecvAt) < 5 { return }                      // echo
+        if !force, fp == lastRecvFp, now.timeIntervalSince(lastRecvAt) < 5 { return }                      // echo
         if !force, fp == lastSentFp, now.timeIntervalSince(lastSentAt) < 10 { return }
         lastSentFp = fp; lastSentAt = now
+        lastRecvAt = .distantPast            // the phone will hold this text now, so re-copying the received one is not an echo
         let id = UUID().uuidString.lowercased()
         let ts = Int64(now.timeIntervalSince1970 * 1000)
         guard let blob = try? ClipCrypto.seal(text, keys: keys, id: id, from: st.device, ts: ts) else { return }
         remember("→ " + text)
+        outbox.append(Outgoing(id: id, ts: ts, fp: fp, blob: blob, created: now))
+        if outbox.count > 100 { outbox.removeFirst(outbox.count - 100) }
+        flushOutbox()
+    }
+
+    /// Uploads in order. Clips stay queued while offline; every successful ping tries again.
+    /// The relay ignores a repeated id, so a retry cannot create duplicates.
+    private func flushOutbox() {
+        guard !flushing, !outbox.isEmpty else { return }
+        flushing = true
         Task {
-            // Retry a few times: the relay ignores a repeated id, so this cannot create duplicates.
-            for attempt in 0..<4 {
-                if let r = try? await http(st, "POST", "/v1/clips", body: ["id": id, "ts": ts, "fp": fp, "blob": blob]), (200..<300).contains(r.0) { return }
-                try? await Task.sleep(nanoseconds: UInt64(2 * (attempt + 1)) * 1_000_000_000)
+            defer { flushing = false }
+            outbox.removeAll { Date().timeIntervalSince($0.created) > 3 * 24 * 3600 }
+            while let c = outbox.first, let st = state {
+                let code = (try? await http(st, "POST", "/v1/clips", body: ["id": c.id, "ts": c.ts, "fp": c.fp, "blob": c.blob]))?.0 ?? 0
+                switch code {
+                case 200..<300:
+                    if pairError == Self.sendFailed { pairError = nil }
+                case 400, 409, 413:          // 409: no phone paired yet. Retrying would not help.
+                    pairError = code == 409 ? "No phone is paired yet." : "The relay refused a clip (\(code))."
+                default:
+                    pairError = Self.sendFailed
+                    return
+                }
+                outbox.removeAll { $0.id == c.id }
             }
-            self.pairError = "Could not send a clip to the relay."
         }
     }
+    private static let sendFailed = "Offline. Clips will be sent when the connection is back."
 }

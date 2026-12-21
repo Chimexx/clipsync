@@ -84,6 +84,8 @@ struct PairView: View {
             if let qr = model.qr {
                 Image(nsImage: qr).interpolation(.none).resizable().frame(width: 260, height: 260)
                 Text("On your phone: ClipSync → Scan QR code.\nThe code works for two minutes.").multilineTextAlignment(.center).font(.callout)
+            } else if model.pairDone {
+                Text("Phone paired.").font(.headline)
             } else if let e = model.pairError {
                 Text(e).foregroundStyle(.red)
             } else {

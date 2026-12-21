@@ -141,10 +141,11 @@ pasteboard items on the Mac, anything over 64 KB, anything that is not text. Cli
 are marked and never sent back.
 
 ### After a phone reboot
-Unlock the phone and wait a few seconds; auto mode restarts itself. Android 13+ asks for log access again after
-every restart of the watcher; if you do not see the prompt (it can appear while the phone is locked), open ClipSync:
-opening the app restarts the watcher and re-asks. If the Clips tab shows **Needs log access**, tap **Fix**. The `adb`
-permissions, pairing and Auto mode setting all survive reboots.
+Unlock the phone. Android 13+ requires a new approval for log access each time the watcher starts, and only shows that prompt
+for an app that is on screen. So a few seconds after the unlock ClipSync brings up Android's prompt by itself: tap
+**Allow one-time access**. The same happens if Android ever stops the watcher. If you dismiss it, ClipSync does not ask again
+by itself for six hours; open the app or tap **Fix** to do it sooner. The `adb` permissions, pairing and Auto mode setting
+all survive reboots.
 
 ### Updating
 Push to the default branch; the Android workflow builds a new signed APK. Install it over the old one (settings
@@ -176,13 +177,13 @@ Copy some text on the phone and wait 3 seconds. A healthy run prints:
 ```
 watcher started; READ_LOGS=true overlay=true
 relay socket open
+log reader started
+log reader is receiving system lines
 clipboard event, will try to read
-overlay added, waiting for focus
-overlay window focus=true
 clip read, N chars
-send -> true
+queued -> true
 ```
-`log reader check: access=false` or no `log reader is receiving lines`-style output means Android has not approved
+No `log reader is receiving system lines` (and `log reader check: working=false`) means Android has not approved
 log access (use **Fix** in the app). `READ_LOGS=false` or `overlay=false` means the `adb` grants are missing. `overlay never got focus` means the
 phone's Android skin blocks the overlay trick (open an issue with the phone model and Android version).
 For crashes: `adb logcat -d | grep -B2 -A25 "FATAL EXCEPTION"`.

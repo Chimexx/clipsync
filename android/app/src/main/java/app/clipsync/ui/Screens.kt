@@ -180,11 +180,11 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                     Text("Scan the QR code shown by the Mac app to pair.", style = T.body.copy(color = p.sub))
                     Button(if (s.pairing) "Pairing…" else "Scan QR code", p) { if (!s.pairing) a.scanQr() }
                 } else {
-                    Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile. Clips from the Mac arrive when you open the app or tap the tile.", style = T.body.copy(color = p.sub))
+                    Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile. Clips from the Mac arrive on their own in auto mode too.", style = T.body.copy(color = p.sub))
                     Button("Sync now", p) { a.syncNow() }
                 }
                 if (s.autoOn && s.watcherAlive && !s.logOk) {
-                    Text("Android has not approved log access, so copies are not detected. Tap Fix, then choose “Allow one-time access” when Android asks.", style = T.body.copy(color = p.warn))
+                    Text("Android has not approved log access, so copies are not detected. Tap Fix, then choose “Allow one-time access” when Android asks. If you chose “Don’t allow”, Android asks again only after a minute.", style = T.body.copy(color = p.warn))
                     Button("Fix", p) { a.fixLogs() }
                 }
                 s.message?.let { Text(it, style = T.small.copy(color = p.warn)) }

@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
+import android.text.Html
+import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -11,107 +14,163 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.crypto.AEADBadTagException
 
-/** Send / receive logic shared by the main process and the :watch process. Blocking: call off the main thread. */
+/**
+ * Send / receive logic shared by the main process and the :watch process. Blocking: call off the main thread.
+ * Nothing here throws: it runs on bare threads, where an exception would take the whole process down.
+ */
 object ClipRepo {
     const val MARKER = "com.clipsync.remote"
+    private const val TAG = "ClipSync"
     private const val SENSITIVE = "android.content.extra.IS_SENSITIVE"
     private const val MAX_BYTES = 65_536
     private const val ECHO_WINDOW_MS = 5_000L
     private const val DUP_WINDOW_MS = 10_000L
 
-    /** Text of the current clipboard, or null if it is empty, ours (marked), or sensitive. Call only while focused. */
-    fun readLocal(ctx: Context): String? {
-        val cm = ctx.getSystemService(ClipboardManager::class.java)
-        val clip = try { cm.primaryClip } catch (_: SecurityException) { null } ?: return null
-        if (clip.itemCount == 0) return null
+    /** [visible] is false when Android gave us nothing at all: not focused yet, or the clipboard is empty. */
+    class Local(val visible: Boolean, val text: String?)
+
+    /** DONE: nothing left to send. RETRY: offline or relay trouble. REVOKED: this phone is no longer paired. */
+    enum class Flush { DONE, RETRY, REVOKED }
+
+    /** Reads the current clipboard. Text is null if it is ours (marked), sensitive or not text. Call only while focused. */
+    fun readLocal(ctx: Context): Local = try {
+        val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip
+        if (clip == null) Local(false, null) else Local(true, textOf(clip))
+    } catch (e: Exception) {
+        Log.w(TAG, "clipboard read failed: $e"); Local(false, null)
+    }
+
+    private fun textOf(clip: ClipData): String? {
         val extras = clip.description.extras
-        if (extras?.getBoolean(MARKER, false) == true) return null
-        if (extras?.getBoolean(SENSITIVE, false) == true) return null
-        return clip.getItemAt(0).coerceToText(ctx)?.toString()?.takeIf { it.isNotBlank() }
+        if (extras?.getBoolean(MARKER, false) == true || extras?.getBoolean(SENSITIVE, false) == true) return null
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            // Not coerceToText(): that opens content:// files on the calling thread, and for an image it
+            // returns the "content://…" address, which would then be sent as if it were text.
+            val t = item.text?.toString()
+                ?: item.htmlText?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_COMPACT).toString().trim() }
+                ?: item.uri?.takeIf { it.scheme == "http" || it.scheme == "https" }?.toString()
+            if (!t.isNullOrBlank()) return t
+        }
+        return null
     }
 
     /**
-     * Encrypts [text], queues it and tries to upload straight away. Returns false if skipped.
-     * [fromOpen]: the text was merely sitting on the clipboard when the app opened, not freshly copied,
+     * Encrypts [text] and stores it in the outbox; no network. Returns false if skipped. Call [flush] afterwards.
+     * [catchUp]: the text was merely sitting on the clipboard (app opened, watcher restarted), not freshly copied,
      * so never resend something we already sent or received (it would overwrite the other device's clipboard).
      */
-    fun send(ctx: Context, text: String, fromOpen: Boolean = false): Boolean {
+    @Synchronized fun queue(ctx: Context, text: String, catchUp: Boolean = false): Boolean = try {
         val cfg = Cfg.of(ctx)
-        if (!cfg.paired) return false
-        if (text.toByteArray().size > MAX_BYTES) return false
-        val fp = Crypto.fingerprint(text)
+        val dev = cfg.device
         val now = System.currentTimeMillis()
-        if (fromOpen && (fp == cfg.lastSentFp || fp == cfg.lastRecvFp)) return false
-        if (fp == cfg.lastRecvFp && now - cfg.lastRecvAt < ECHO_WINDOW_MS) return false // echo of a clip we just wrote
-        if (fp == cfg.lastSentFp && now - cfg.lastSentAt < DUP_WINDOW_MS) return false
-        val id = UUID.randomUUID().toString()
-        val dev = cfg.device!!
-        val blob = Crypto.encrypt(text, id, dev, now)
-        val db = Db.of(ctx)
-        db.addOutbox(Db.Out(id, now, fp, blob))
-        db.addHistory(Db.Hist(id, "out", text, now))
-        cfg.lastSentFp = fp; cfg.lastSentAt = now
-        if (!flush(ctx)) enqueue(ctx)
-        return true
-    }
-
-    /** Uploads queued clips. True when the outbox is empty afterwards. */
-    fun flush(ctx: Context): Boolean {
-        val db = Db.of(ctx)
-        val relay = Relay.forConfig(Cfg.of(ctx)) ?: return false
-        db.pruneOutbox(System.currentTimeMillis() - 3 * 24 * 3600 * 1000L)   // the relay would expire them anyway
-        try {
-            for (o in db.outbox()) if (relay.postClip(o)) db.dropOutbox(o.id)
-        } catch (_: IOException) { return false }
-        return db.outbox().isEmpty()
-    }
-
-    /** Pulls clips waiting on the relay, puts the newest on the clipboard, acknowledges them. Returns how many. */
-    fun collect(ctx: Context): Int {
-        val cfg = Cfg.of(ctx)
-        if (!cfg.paired) return 0
-        val relay = Relay.forConfig(cfg) ?: return 0
-        val clips = try { relay.pending() } catch (_: IOException) { return 0 }
-        if (clips.isEmpty()) return 0
-        val db = Db.of(ctx)
-        val done = ArrayList<String>()
-        var newest: String? = null
-        for (c in clips) {
-            try {
-                val text = Crypto.decrypt(c.blob, c.id, c.from, c.ts)
-                db.addHistory(Db.Hist(c.id, "in", text, c.ts))
-                newest = text
-            } catch (_: Exception) { /* undecryptable: drop it so it cannot pile up */ }
-            done += c.id
+        if (!cfg.paired || dev == null || text.toByteArray().size > MAX_BYTES) false
+        else {
+            val fp = Crypto.fingerprint(text)
+            val skip = (catchUp && (fp == cfg.lastSentFp || fp == cfg.lastRecvFp)) ||
+                (fp == cfg.lastRecvFp && now - cfg.lastRecvAt in 0 until ECHO_WINDOW_MS) || // echo of a clip we just wrote
+                (fp == cfg.lastSentFp && now - cfg.lastSentAt in 0 until DUP_WINDOW_MS)
+            if (skip) false
+            else {
+                val id = UUID.randomUUID().toString()
+                val db = Db.of(ctx)
+                db.addOutbox(Db.Out(id, now, fp, Crypto.encrypt(text, id, dev, now)))
+                db.addHistory(Db.Hist(id, "out", text, now))
+                cfg.lastSentFp = fp; cfg.lastSentAt = now
+                cfg.lastRecvAt = 0   // the Mac will hold this text now, so re-copying the received one is not an echo
+                true
+            }
         }
-        newest?.let { setClipboard(ctx, it) }
-        try { relay.ack(done) } catch (_: IOException) { /* will be offered again; same ids just overwrite */ }
-        return clips.size
+    } catch (e: Exception) {
+        Log.w(TAG, "could not queue clip: $e"); false
+    }
+
+    private val flushLock = Any()
+
+    /** Uploads queued clips in order, stopping at the first failure so that an older clip never lands after a newer one. */
+    fun flush(ctx: Context): Flush = synchronized(flushLock) {
+        try {
+            val cfg = Cfg.of(ctx)
+            val relay = Relay.forConfig(cfg) ?: return Flush.REVOKED
+            val db = Db.of(ctx)
+            db.pruneOutbox(System.currentTimeMillis() - 3 * 24 * 3600 * 1000L)   // the relay would expire them anyway
+            for (o in db.outbox()) when (relay.postClip(o)) {
+                Relay.Post.OK, Relay.Post.REJECTED -> db.dropOutbox(o.id)
+                Relay.Post.RETRY -> return Flush.RETRY
+                Relay.Post.REVOKED -> { cfg.revoked = true; return Flush.REVOKED }
+            }
+            Flush.DONE
+        } catch (e: Exception) {
+            Log.w(TAG, "upload failed, will retry: $e"); Flush.RETRY
+        }
+    }
+
+    private val collectLock = Any()
+
+    /** Pulls clips waiting on the relay, puts the newest on the clipboard, acknowledges them. Returns how many were new, or -1 on failure. */
+    fun collect(ctx: Context): Int = synchronized(collectLock) {
+        try {
+            val cfg = Cfg.of(ctx)
+            if (!cfg.paired) return 0
+            val relay = Relay.forConfig(cfg) ?: return 0
+            val db = Db.of(ctx)
+            val done = ArrayList<String>()
+            val fresh = ArrayList<Pair<Relay.Clip, String>>()
+            for (c in relay.pending()) {
+                // Already handled, but the acknowledgement got lost: do not put old text back on the clipboard.
+                if (db.hasReceived(c.id)) { done += c.id; continue }
+                try {
+                    fresh += c to Crypto.decrypt(c.blob, c.id, c.from, c.ts)
+                } catch (e: Exception) {
+                    // A bad clip can never be read, so drop it. Anything else (Keystore busy) may work next time.
+                    if (e !is AEADBadTagException && e !is IllegalArgumentException) { Log.w(TAG, "decrypt postponed: $e"); continue }
+                    Log.w(TAG, "dropping unreadable clip: $e")
+                }
+                done += c.id
+            }
+            fresh.lastOrNull()?.let { setClipboard(ctx, it.second) }
+            val now = System.currentTimeMillis()
+            // Own clock, not the Mac's: if they differ, sorting by the sender's time could prune a new clip at once.
+            fresh.forEachIndexed { i, (c, text) -> db.addHistory(Db.Hist(c.id, "in", text, now + i)) }
+            relay.ack(done)
+            fresh.size
+        } catch (e: Exception) {
+            Log.w(TAG, "fetch failed: $e"); -1
+        }
     }
 
     private fun setClipboard(ctx: Context, text: String) {
         val cfg = Cfg.of(ctx)
         cfg.lastRecvFp = Crypto.fingerprint(text); cfg.lastRecvAt = System.currentTimeMillis()
+        cfg.lastSentAt = 0   // both clipboards changed, so copying our last clip again is not a duplicate
         val clip = ClipData.newPlainText("ClipSync", text)
         clip.description.extras = PersistableBundle().apply { putBoolean(MARKER, true) }
         ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
     }
 
+    /**
+     * Main process only: uploads later, when there is a network. WorkManager is not set up in the :watch process,
+     * and getInstance() throws there; the watcher retries by itself instead.
+     */
     fun enqueue(ctx: Context) {
-        val req = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .build()
-        WorkManager.getInstance(ctx).enqueueUniqueWork("sync", ExistingWorkPolicy.REPLACE, req)
+        try {
+            val req = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniqueWork("sync", ExistingWorkPolicy.REPLACE, req)
+        } catch (e: IllegalStateException) { Log.w(TAG, "cannot schedule upload here: $e") }
     }
 }
 
 class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
-        val ok = ClipRepo.flush(applicationContext)
+        val sent = ClipRepo.flush(applicationContext)
         ClipRepo.collect(applicationContext)
-        return if (ok) Result.success() else Result.retry()
+        return if (sent == ClipRepo.Flush.RETRY) Result.retry() else Result.success()   // REVOKED: retrying cannot help
     }
 }

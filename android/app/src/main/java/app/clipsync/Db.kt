@@ -65,8 +65,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
         buildList { while (it.moveToNext()) add(Hist(it.getString(0), it.getString(1), it.getString(2), it.getLong(3))) }
     }
 
+    fun hasReceived(id: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM history WHERE id=? AND dir='in'", arrayOf(id)).use { it.moveToFirst() }
+
     fun wipe() {
-        writableDatabase.execSQL("DELETE FROM kv"); writableDatabase.execSQL("DELETE FROM outbox"); writableDatabase.execSQL("DELETE FROM history")
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (t in listOf("kv", "outbox", "history")) db.execSQL("DELETE FROM $t")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     companion object {
@@ -87,6 +95,10 @@ class Cfg(private val db: Db) {
     var lastSentFp: String?; get() = db.get("sent_fp"); set(v) = set("sent_fp", v)
     var lastSentAt: Long; get() = db.get("sent_at")?.toLongOrNull() ?: 0; set(v) = db.put("sent_at", v.toString())
     var logOk: Boolean; get() = db.get("log_ok") == "1"; set(v) = db.put("log_ok", if (v) "1" else "0")
+    /** The relay no longer knows this phone (another phone was paired). Cleared by pairing again. */
+    var revoked: Boolean; get() = db.get("revoked") == "1"; set(v) = db.put("revoked", if (v) "1" else "0")
+    /** Do not interrupt the user with the log-access prompt before this time. */
+    var nextPromptAt: Long; get() = db.get("next_prompt")?.toLongOrNull() ?: 0; set(v) = db.put("next_prompt", v.toString())
     var beat: Long; get() = db.get("beat")?.toLongOrNull() ?: 0; set(v) = db.put("beat", v.toString())
 
     val paired: Boolean get() = relay != null && user != null && device != null && token != null && Crypto.hasKeys()

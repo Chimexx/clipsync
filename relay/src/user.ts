@@ -39,7 +39,8 @@ export class UserDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS pending (
         id TEXT PRIMARY KEY, to_device TEXT NOT NULL, from_device TEXT NOT NULL,
         fp TEXT NOT NULL, ts INTEGER NOT NULL, blob TEXT NOT NULL, created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS recent (device TEXT NOT NULL, fp TEXT NOT NULL, at INTEGER NOT NULL);
+      DROP TABLE IF EXISTS recent;
+      CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     `);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -84,7 +85,10 @@ export class UserDO extends DurableObject<Env> {
       if (path === "/v1/connect" && req.headers.get("upgrade") === "websocket") return this.openSocket(me);
       return json({ error: "not found" }, 404);
     } catch (e) {
-      return json({ error: "bad request" }, 400);
+      // Only a malformed body is the client's fault. Clients drop a clip on 400, so anything else must be a 500 (retryable).
+      if (e instanceof SyntaxError || e instanceof TypeError) return json({ error: "bad request" }, 400);
+      console.error("relay error", e);
+      return json({ error: "internal" }, 500);
     }
   }
 
@@ -113,10 +117,14 @@ export class UserDO extends DurableObject<Env> {
     const mac = this.devices().find((d) => d.role === "mac");
     if (!mac) return json({ error: "forbidden" }, 403);
     // One-time: burn the pairing token, replace any old phone, drop old clips.
-    this.sql.exec("DELETE FROM meta WHERE k IN ('pair_hash','pair_until')");
+    this.sql.exec("DELETE FROM meta WHERE k IN ('pair_hash','pair_until','last_clip')");
+    const oldPhones = this.devices().filter((d) => d.role === "phone");
     this.sql.exec("DELETE FROM devices WHERE role='phone'");
     this.sql.exec("DELETE FROM pending");
     this.sql.exec("INSERT INTO devices(id, role, token_hash) VALUES(?, 'phone', ?)", b.device, b.tokenHash);
+    this.setMeta("paired_hash", want);
+    for (const p of oldPhones) for (const ws of this.ctx.getWebSockets(p.id)) { try { ws.close(1008, "replaced by a new phone"); } catch { /* */ } }
+    this.deliver(mac.id, { type: "paired", pair: want });   // the Mac switches to the new keys only now
     return json({ mac: mac.id });
   }
 
@@ -129,20 +137,22 @@ export class UserDO extends DurableObject<Env> {
     if (!to) return json({ error: "not paired" }, 409);
     const now = Date.now();
 
-    this.sql.exec("DELETE FROM recent WHERE at < ?", now - DUP_WINDOW_MS);
-    const dup = this.sql.exec("SELECT 1 FROM recent WHERE device=? AND fp=?", me.id, b.fp).toArray().length > 0;
-    if (dup) return new Response(JSON.stringify({ dup: true }), { status: 202, headers: { "content-type": "application/json" } });
-    this.sql.exec("INSERT INTO recent(device, fp, at) VALUES(?,?,?)", me.id, b.fp, now);
-
-    const before = this.sql.exec("SELECT COUNT(*) AS n FROM pending WHERE id=?", b.id).toArray()[0].n as number;
-    if (before > 0) return new Response(JSON.stringify({ dup: true }), { status: 202, headers: { "content-type": "application/json" } });
+    const duplicate = () => json({ dup: true }, 202);
+    // A retried upload (the phone never saw our answer) must not come back after it was delivered and acked.
+    if (this.sql.exec("SELECT 1 FROM seen WHERE id=?", b.id).toArray().length > 0) return duplicate();
+    // Same text again within 10 s is a duplicate only if nothing else was copied in between, on either device:
+    // after A, B the other clipboard holds B, so a second A has to go through.
+    const last = JSON.parse(this.meta("last_clip") ?? "null") as { device: string; fp: string; at: number } | null;
+    if (last && last.device === me.id && last.fp === b.fp && now - last.at < DUP_WINDOW_MS) return duplicate();
+    this.setMeta("last_clip", JSON.stringify({ device: me.id, fp: b.fp, at: now }));
+    this.sql.exec("INSERT INTO seen(id, at) VALUES(?,?)", b.id, now);
     this.sql.exec(
       "INSERT OR IGNORE INTO pending(id,to_device,from_device,fp,ts,blob,created_at) VALUES(?,?,?,?,?,?,?)",
       b.id, to.id, me.id, b.fp, b.ts, b.blob, now,
     );
     await this.scheduleExpiry();
     this.deliver(to.id, { type: "clip", id: b.id, from: me.id, ts: b.ts, fp: b.fp, blob: b.blob });
-    return new Response(JSON.stringify({ dup: false }), { status: 202, headers: { "content-type": "application/json" } });
+    return json({ dup: false }, 202);
   }
 
   private deliver(deviceId: string, msg: unknown) {
@@ -153,7 +163,7 @@ export class UserDO extends DurableObject<Env> {
 
   private getPending(me: Device): Response {
     const rows = this.sql
-      .exec("SELECT id, from_device, ts, fp, blob FROM pending WHERE to_device=? ORDER BY created_at, id", me.id)
+      .exec("SELECT id, from_device, ts, fp, blob FROM pending WHERE to_device=? ORDER BY created_at, rowid", me.id)
       .toArray();
     return json({ clips: rows.map((r) => ({ id: r.id, from: r.from_device, ts: r.ts, fp: r.fp, blob: r.blob })) });
   }
@@ -173,14 +183,17 @@ export class UserDO extends DurableObject<Env> {
     return n;
   }
 
-  // ---- websocket (Mac) ---------------------------------------------------
+  // ---- websocket -----------------------------------------------------
   private openSocket(me: Device): Response {
-    const pair = new WebSocketPair();
-    const [client, server] = [pair[0], pair[1]];
+    const sockets = new WebSocketPair();
+    const [client, server] = [sockets[0], sockets[1]];
     for (const old of this.ctx.getWebSockets(me.id)) { try { old.close(1000, "replaced"); } catch { /* */ } }
     this.ctx.acceptWebSocket(server, [me.id]);
+    // Repeat the pairing notice in case the Mac was offline when the phone scanned the code.
+    const pair = me.role === "mac" ? this.meta("paired_hash") : undefined;
+    if (pair) server.send(JSON.stringify({ type: "paired", pair }));
     const rows = this.sql
-      .exec("SELECT id, from_device, ts, fp, blob FROM pending WHERE to_device=? ORDER BY created_at, id", me.id)
+      .exec("SELECT id, from_device, ts, fp, blob FROM pending WHERE to_device=? ORDER BY created_at, rowid", me.id)
       .toArray();
     for (const r of rows) {
       server.send(JSON.stringify({ type: "clip", id: r.id, from: r.from_device, ts: r.ts, fp: r.fp, blob: r.blob }));
@@ -210,8 +223,8 @@ export class UserDO extends DurableObject<Env> {
 
   async alarm() {
     this.sql.exec("DELETE FROM pending WHERE created_at < ?", Date.now() - EXPIRY_MS);
-    this.sql.exec("DELETE FROM recent WHERE at < ?", Date.now() - DUP_WINDOW_MS);
-    const left = this.sql.exec("SELECT COUNT(*) AS n FROM pending").toArray()[0].n as number;
+    this.sql.exec("DELETE FROM seen WHERE at < ?", Date.now() - EXPIRY_MS - DAY);   // clients give up after 3 days
+    const left = this.sql.exec("SELECT (SELECT COUNT(*) FROM pending) + (SELECT COUNT(*) FROM seen) AS n").toArray()[0].n as number;
     if (left > 0) await this.ctx.storage.setAlarm(Date.now() + DAY);
   }
 }

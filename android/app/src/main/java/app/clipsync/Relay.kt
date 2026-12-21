@@ -40,17 +40,25 @@ class Relay(private val base: String, private val user: String, private val toke
         return if (r.code == 200) r.body?.optString("mac") else null
     }
 
-    /** True when the relay accepted (or recognised) the clip. Throws IOException when offline. */
-    fun postClip(o: Db.Out): Boolean {
+    /** REJECTED: malformed or too big, so retrying would never help. */
+    enum class Post { OK, REJECTED, RETRY, REVOKED }
+
+    /** Throws IOException when offline. */
+    fun postClip(o: Db.Out): Post {
         val r = call("POST", "/v1/clips", JSONObject().put("id", o.id).put("ts", o.ts).put("fp", o.fp).put("blob", o.blob))
-        if (r.code == 401 || r.code == 409) throw IOException("not paired (${r.code})")
-        return r.code in 200..299 || r.code == 400 // 400 = malformed; retrying would never help
+        return when (r.code) {
+            // The relay always answers with {"dup":…}. Without it this is some Wi-Fi login page, not the relay.
+            in 200..299 -> if (r.body?.has("dup") == true) Post.OK else Post.RETRY
+            400, 413 -> if (r.body?.has("error") == true) Post.REJECTED else Post.RETRY
+            401 -> if (r.body?.has("error") == true) Post.REVOKED else Post.RETRY
+            else -> Post.RETRY
+        }
     }
 
     fun pending(): List<Clip> {
         val r = call("GET", "/v1/pending")
         if (r.code != 200) throw IOException("pending ${r.code}")
-        val a: JSONArray = r.body?.optJSONArray("clips") ?: return emptyList()
+        val a: JSONArray = r.body?.optJSONArray("clips") ?: throw IOException("not the relay's answer")
         return List(a.length()) {
             val o = a.getJSONObject(it)
             Clip(o.getString("id"), o.getString("from"), o.getLong("ts"), o.getString("fp"), o.getString("blob"))
@@ -59,7 +67,8 @@ class Relay(private val base: String, private val user: String, private val toke
 
     fun ack(ids: List<String>) {
         if (ids.isEmpty()) return
-        call("POST", "/v1/ack", JSONObject().put("ids", JSONArray(ids)))
+        // The relay takes 500 ids per call.
+        for (part in ids.chunked(500)) call("POST", "/v1/ack", JSONObject().put("ids", JSONArray(part)))
     }
 
     companion object {

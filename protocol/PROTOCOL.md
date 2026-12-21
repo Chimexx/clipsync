@@ -52,7 +52,8 @@ Plaintext is the clip text in UTF-8, at most 65 536 bytes.
 
 2. Phone: scans, makes `phone` device id and token, derives and stores keys, calls
    `POST /v1/pair/complete`.
-3. Pairing again rotates everything: new master, new phone device, pending clips deleted.
+3. Pairing again rotates everything: new master, new phone device, pending clips deleted. The Mac keeps using the
+   old keys until the relay reports (WebSocket `paired`) that a phone has completed this pairing, so an unused code changes nothing.
 
 ## HTTP API (JSON)
 
@@ -68,13 +69,16 @@ Plaintext is the clip text in UTF-8, at most 65 536 bytes.
 A clip goes to the other device only (never echoed to the sender). The relay keeps it until the
 receiver acknowledges it, and deletes anything older than 3 days.
 
-`POST /v1/clips` drops a clip with the same `fp` from the same device within 10 s (`dup:true`).
-A repeated `id` is ignored.
+`POST /v1/clips` drops a clip (`dup:true`) if the latest clip from either device came from the same device with the
+same `fp` less than 10 s ago. So A, A sends one clip, but A, B, A sends three.
+A repeated `id` is ignored, also after it was delivered. `400` means malformed (the sender drops the clip); a `5xx` is retryable.
 
-## WebSocket (Mac)
+## WebSocket (Mac, and the phone in auto mode)
 
 Server to client: `{"type":"clip","id","from","ts","fp","blob"}` for each pending clip on connect
 (oldest first) and for every new clip.
+To the Mac also `{"type":"paired","pair":<pairTokenHash>}` when a phone completes pairing, repeated on each connect.
+Clients ignore types they do not know, and must answer a close frame and reconnect.
 Client to server: `{"type":"ack","ids":[...]}`. The relay auto-answers the text `ping` with `pong`
 without waking the Durable Object.
 

@@ -3,8 +3,11 @@
 # Needs Xcode or the Command Line Tools. Usage: ./build-app.sh   then   open ClipSync.app
 set -euo pipefail
 cd "$(dirname "$0")"
-swift build -c release --arch arm64 --arch x86_64
-BIN=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/ClipSync
+# A universal build needs the full Xcode; with only the Command Line Tools, build for this Mac.
+ARCHS=()
+if xcodebuild -version >/dev/null 2>&1; then ARCHS=(--arch arm64 --arch x86_64); fi
+swift build -c release ${ARCHS[@]+"${ARCHS[@]}"}
+BIN=$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)/ClipSync
 APP=ClipSync.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"

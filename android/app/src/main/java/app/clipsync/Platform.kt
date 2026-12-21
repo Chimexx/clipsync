@@ -19,9 +19,14 @@ import java.util.concurrent.TimeUnit
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        android.util.Log.i("ClipSync", "boot/update broadcast ${intent.action}; auto=${Cfg.of(ctx).auto}")
-        if (Cfg.of(ctx).auto) ClipWatchService.start(ctx)
-        Watchdog.schedule(ctx)
+        // Exported receiver: ignore anything but the two system broadcasts.
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        try {
+            val auto = Cfg.of(ctx).auto
+            android.util.Log.i("ClipSync", "boot/update broadcast ${intent.action}; auto=$auto")
+            if (auto) ClipWatchService.start(ctx)
+            Watchdog.schedule(ctx)
+        } catch (e: Exception) { android.util.Log.w("ClipSync", "boot: $e") }
     }
 }
 
@@ -29,7 +34,11 @@ class BootReceiver : BroadcastReceiver() {
 class Watchdog(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
         val c = applicationContext
-        if (Cfg.of(c).auto) ClipWatchService.start(c)
+        // Safety net: anything the watcher queued but could not send before Android stopped it.
+        try {
+            ClipRepo.flush(c)
+            if (Cfg.of(c).auto) ClipWatchService.start(c)
+        } catch (e: Exception) { android.util.Log.w("ClipSync", "watchdog: $e") }
         return Result.success()
     }
 

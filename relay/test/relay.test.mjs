@@ -65,7 +65,7 @@ test("phone to mac: websocket delivery, ack deletes", async () => {
   const { user, mac, phone } = await pairUp();
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/connect?u=${user}`, { headers: { authorization: `Bearer ${mac.token}` } });
   const got = [];
-  ws.on("message", (m) => got.push(JSON.parse(String(m))));
+  ws.on("message", (m) => { const j = JSON.parse(String(m)); if (j.type === "clip") got.push(j); });
   await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
   const clip = { id: "clip-" + hex(6), ts: Date.now(), fp: hex(16), blob: "AAAA" };
   const r = await call(user, "/v1/clips", { method: "POST", token: phone.token, body: clip });
@@ -98,7 +98,7 @@ test("mac to phone: waits until phone collects and acks", async () => {
   assert.equal((await call(user, "/v1/pending", { token: phone.token })).body.clips.length, 0);
 });
 
-test("duplicates: same fp within 10 s and same id are dropped", async () => {
+test("duplicates: same fp again within 10 s and same id are dropped", async () => {
   const { user, mac, phone } = await pairUp();
   const fp = hex(16);
   const a = { id: "clip-" + hex(6), ts: 1, fp, blob: "CCCC" };
@@ -127,7 +127,7 @@ test("mac to phone over the phone's own websocket (auto mode)", async () => {
   const { user, mac, phone } = await pairUp();
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/connect?u=${user}`, { headers: { authorization: `Bearer ${phone.token}` } });
   const got = [];
-  ws.on("message", (m) => got.push(JSON.parse(String(m))));
+  ws.on("message", (m) => { const j = JSON.parse(String(m)); if (j.type === "clip") got.push(j); });
   await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
   const clip = { id: "clip-" + hex(6), ts: Date.now(), fp: hex(16), blob: "FFFF" };
   assert.equal((await call(user, "/v1/clips", { method: "POST", token: mac.token, body: clip })).status, 202);
@@ -137,4 +137,58 @@ test("mac to phone over the phone's own websocket (auto mode)", async () => {
   // The socket only announces it; the phone then fetches and acknowledges over HTTP.
   assert.equal((await call(user, "/v1/ack", { method: "POST", token: phone.token, body: { ids: [clip.id] } })).body.deleted, 1);
   ws.close();
+});
+
+const post = (user, dev, fp, extra = {}) =>
+  call(user, "/v1/clips", { method: "POST", token: dev.token, body: { id: "clip-" + hex(6), ts: Date.now(), fp, blob: "AAAA", ...extra } });
+
+test("copying A, B, A quickly delivers the second A", async () => {
+  const { user, mac, phone } = await pairUp();
+  const [a, b] = [hex(16), hex(16)];
+  assert.equal((await post(user, phone, a)).body.dup, false);
+  assert.equal((await post(user, phone, b)).body.dup, false);
+  assert.equal((await post(user, phone, a)).body.dup, false, "the Mac holds B now, so A must go through");
+  const fps = (await call(user, "/v1/pending", { token: mac.token })).body.clips.map((c) => c.fp);
+  assert.deepEqual(fps, [a, b, a], "and in the order they were copied");
+});
+
+test("A from phone, B from Mac, A from phone again is not a duplicate", async () => {
+  const { user, mac, phone } = await pairUp();
+  const a = hex(16);
+  await post(user, phone, a);
+  await post(user, mac, hex(16));
+  assert.equal((await post(user, phone, a)).body.dup, false);
+});
+
+test("retrying an id that was already delivered and acked never redelivers it", async () => {
+  const { user, mac, phone } = await pairUp();
+  const id = "clip-" + hex(6), fp = hex(16);
+  await post(user, phone, fp, { id });
+  await call(user, "/v1/ack", { method: "POST", token: mac.token, body: { ids: [id] } });
+  await post(user, phone, hex(16));   // something newer, so the fingerprint check alone does not catch it
+  assert.equal((await post(user, phone, fp, { id })).body.dup, true);
+  assert.equal((await call(user, "/v1/pending", { token: mac.token })).body.clips.filter((c) => c.id === id).length, 0);
+});
+
+test("the Mac is told when the phone finishes pairing, live and on reconnect", async () => {
+  const { user, mac, phone } = await pairUp();
+  const open = async (tok) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/connect?u=${user}`, { headers: { authorization: `Bearer ${tok}` } });
+    ws.msgs = []; ws.on("message", (m) => ws.msgs.push(JSON.parse(String(m))));
+    await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
+    return ws;
+  };
+  const ws = await open(mac.token), oldPhone = await open(phone.token);
+  const pairToken = hex(16);
+  await call(user, "/v1/pair/start", { method: "POST", token: mac.token, body: { device: mac.id, tokenHash: sha(mac.token), pairTokenHash: sha(pairToken) } });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!ws.msgs.some((m) => m.pair === sha(pairToken)), "not before the phone scans");
+  await call(user, "/v1/pair/complete", { method: "POST", body: { pairToken, device: hex(16), tokenHash: sha("t") } });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(ws.msgs.some((m) => m.type === "paired" && m.pair === sha(pairToken)));
+  assert.notEqual(oldPhone.readyState, WebSocket.OPEN, "old phone's socket gets a close frame");
+  const ws2 = await open(mac.token);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(ws2.msgs.some((m) => m.type === "paired" && m.pair === sha(pairToken)));
+  for (const w of [ws, ws2, oldPhone]) w.terminate();
 });

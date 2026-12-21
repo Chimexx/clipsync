@@ -6,17 +6,22 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.clipsync.ui.Actions
 import app.clipsync.ui.App
 import app.clipsync.ui.UiState
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -38,25 +43,38 @@ class MainActivity : ComponentActivity() {
                     unpair = { unpair() },
                     batterySettings = { batterySettings() },
                     overlaySettings = {
-                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                        open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                     },
-                    fixLogs = { ClipWatchService.restartLogs(this); window.decorView.postDelayed({ refresh() }, 4000) },
+                    fixLogs = { ClipWatchService.restartLogs(this) },
                     pkg = packageName,
                 ),
             )
         }
+        // The watcher works in another process; look at its status and the history while we are on screen.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) { while (true) { refresh(); delay(3_000) } }
+        }
+    }
+
+    /** Background work that must not take the app down: an exception in a coroutine is otherwise a crash. */
+    private fun io(block: suspend () -> Unit) = lifecycleScope.launch(Dispatchers.IO) {
+        try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w("ClipSync", "background work failed", e) }
+    }
+
+    /** Some phones lack some settings screens. */
+    private fun open(i: Intent) {
+        try { startActivity(i) } catch (e: Exception) { ui.message = "This phone does not offer that settings screen." }
     }
 
     override fun onResume() {
         super.onResume()
         // Auto mode is on: make sure the watcher runs. Starting an already-running service is harmless,
         // and the heartbeat can be stale right after an update or a crash, so do not trust it here.
-        if (Cfg.of(this).auto) ClipWatchService.start(this)
-        refresh()
-        lifecycleScope.launch(Dispatchers.IO) {
+        io {
+            if (Cfg.of(applicationContext).auto) ClipWatchService.start(applicationContext)
             ClipRepo.flush(applicationContext)
             ClipRepo.collect(applicationContext)
-            withContext(Dispatchers.Main) { refresh() }
+            refresh()
         }
     }
 
@@ -66,44 +84,55 @@ class MainActivity : ComponentActivity() {
         if (!hasFocus) { focusedOnce = false; return }
         if (focusedOnce) return
         focusedOnce = true
-        val text = ClipRepo.readLocal(this) ?: return
-        lifecycleScope.launch(Dispatchers.IO) {
-            if (ClipRepo.send(applicationContext, text, fromOpen = true)) withContext(Dispatchers.Main) { refresh() }
+        val text = ClipRepo.readLocal(this).text ?: return
+        io {
+            if (ClipRepo.queue(applicationContext, text, catchUp = true)) {
+                if (ClipRepo.flush(applicationContext) == ClipRepo.Flush.RETRY) ClipRepo.enqueue(applicationContext)
+                refresh()
+            }
         }
     }
 
     private fun refresh() {
-        val cfg = Cfg.of(this)
-        ui.paired = cfg.paired
-        ui.autoOn = cfg.auto
-        ui.watcherAlive = ClipWatchService.isAlive(this)
-        ui.logOk = cfg.logOk
-        ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
-        ui.overlay = Settings.canDrawOverlays(this)
-        ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
-        lifecycleScope.launch(Dispatchers.IO) {
-            val h = Db.of(applicationContext).history()
-            withContext(Dispatchers.Main) { ui.history = h }
+        io {   // the database and the Keystore are too slow for the main thread
+            val c = applicationContext
+            val cfg = Cfg.of(c)
+            val paired = cfg.paired; val auto = cfg.auto; val alive = ClipWatchService.isAlive(c); val logOk = cfg.logOk
+            val revoked = cfg.revoked; val h = Db.of(c).history()
+            withContext(Dispatchers.Main) {
+                ui.paired = paired; ui.autoOn = auto; ui.watcherAlive = alive; ui.logOk = logOk; ui.history = h
+                ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
+                ui.overlay = Settings.canDrawOverlays(c)
+                ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+                if (paired && revoked) ui.message = REVOKED
+            }
         }
     }
 
     private fun sync() {
         ui.message = null
-        lifecycleScope.launch(Dispatchers.IO) {
-            val ok = ClipRepo.flush(applicationContext)
+        io {
+            val sent = ClipRepo.flush(applicationContext)
             val n = ClipRepo.collect(applicationContext)
+            if (sent == ClipRepo.Flush.RETRY) ClipRepo.enqueue(applicationContext)
             withContext(Dispatchers.Main) {
-                ui.message = if (!ok) "Offline. Clips will go when the network is back." else if (n > 0) "Got $n clip${if (n == 1) "" else "s"} from the Mac." else null
+                ui.message = when {
+                    sent == ClipRepo.Flush.REVOKED -> REVOKED
+                    sent == ClipRepo.Flush.RETRY || n < 0 -> "Could not reach the relay. Clips will go when the connection is back."
+                    n > 0 -> "Got $n clip${if (n == 1) "" else "s"} from the Mac."
+                    else -> "Up to date."
+                }
                 refresh()
             }
         }
     }
 
     private fun setAuto(on: Boolean) {
-        Cfg.of(this).auto = on
-        if (on) ClipWatchService.start(this) else ClipWatchService.stop(this)
         ui.autoOn = on
-        window.decorView.postDelayed({ refresh() }, 1500)
+        io {
+            Cfg.of(applicationContext).auto = on   // written before the watcher looks at it
+            if (on) ClipWatchService.start(applicationContext) else ClipWatchService.stop(applicationContext)
+        }
     }
 
     private fun batterySettings() {
@@ -111,7 +140,7 @@ class MainActivity : ComponentActivity() {
         val i = if (!pm.isIgnoringBatteryOptimizations(packageName))
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
         else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-        startActivity(i)
+        open(i)
     }
 
     // ---- pairing -----------------------------------------------------------
@@ -124,8 +153,10 @@ class MainActivity : ComponentActivity() {
 
     private fun pair(raw: String) {
         val uri = Uri.parse(raw)
+        // Check this first: getQueryParameter() throws for codes such as "WIFI:…" or "tel:…".
+        if (uri.isOpaque || uri.scheme != "clipsync" || uri.host != "pair") { ui.message = "That is not a ClipSync pairing code."; return }
         val u = uri.getQueryParameter("u"); val k = uri.getQueryParameter("k"); val t = uri.getQueryParameter("t"); val r = uri.getQueryParameter("r")
-        if (uri.scheme != "clipsync" || uri.host != "pair" || u == null || k == null || t == null || r == null) {
+        if (u == null || k == null || t == null || r == null) {
             ui.message = "That is not a ClipSync pairing code."; return
         }
         ui.pairing = true; ui.message = null
@@ -145,16 +176,23 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: java.io.IOException) { "Could not reach the relay. Check your connection and try again."
             } catch (e: Exception) { "Pairing failed (${e.javaClass.simpleName}). Make a new code on the Mac and try again." }
+            if (msg == null && Cfg.of(applicationContext).auto) ClipWatchService.reconnect(applicationContext)
             withContext(Dispatchers.Main) { ui.pairing = false; ui.message = msg; refresh() }
         }
     }
 
     private fun unpair() {
-        ClipWatchService.stop(this)
-        lifecycleScope.launch(Dispatchers.IO) {
+        ui.message = null
+        io {
+            Cfg.of(applicationContext).auto = false
+            ClipWatchService.stop(applicationContext)
+            Db.of(applicationContext).wipe()   // first, so that nothing tries to use keys that are gone
             Crypto.clearKeys()
-            Db.of(applicationContext).wipe()
-            withContext(Dispatchers.Main) { refresh() }
+            refresh()
         }
+    }
+
+    private companion object {
+        const val REVOKED = "The relay no longer accepts this phone. Pair it again with a new code from the Mac."
     }
 }
