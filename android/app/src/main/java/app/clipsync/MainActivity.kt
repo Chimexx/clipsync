@@ -1,7 +1,6 @@
 package app.clipsync
 
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
@@ -47,8 +46,6 @@ class MainActivity : ComponentActivity() {
                     },
                     accessSettings = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     appInfo = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
-                    fixLogs = { ClipWatchService.restartLogs(this) },
-                    pkg = packageName,
                 ),
             )
         }
@@ -99,14 +96,13 @@ class MainActivity : ComponentActivity() {
         io {   // the database and the Keystore are too slow for the main thread
             val c = applicationContext
             val cfg = Cfg.of(c)
-            val paired = cfg.paired; val auto = cfg.auto; val alive = ClipWatchService.isAlive(c); val logOk = cfg.logOk
+            val paired = cfg.paired; val auto = cfg.auto; val alive = ClipWatchService.isAlive(c)
             val revoked = cfg.revoked; val h = Db.of(c).history()
             val access = ClipAccessService.enabled(c); val accessRuns = ClipAccessService.running(c)
             val activity = cfg.activity; val crash = ClipApp.lastCrash(c); val mismatch = cfg.keyMismatch
             withContext(Dispatchers.Main) {
-                ui.paired = paired; ui.autoOn = auto; ui.watcherAlive = alive; ui.logOk = logOk; ui.history = h
+                ui.paired = paired; ui.autoOn = auto; ui.watcherAlive = alive; ui.history = h
                 ui.access = access; ui.accessRuns = accessRuns; ui.activity = activity; ui.crash = crash
-                ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
                 ui.overlay = Settings.canDrawOverlays(c)
                 ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
                 if (paired && revoked) ui.message = REVOKED

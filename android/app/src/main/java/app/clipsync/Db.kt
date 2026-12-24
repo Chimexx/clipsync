@@ -94,7 +94,6 @@ class Cfg(private val db: Db) {
     var lastRecvAt: Long; get() = db.get("recv_at")?.toLongOrNull() ?: 0; set(v) = db.put("recv_at", v.toString())
     var lastSentFp: String?; get() = db.get("sent_fp"); set(v) = set("sent_fp", v)
     var lastSentAt: Long; get() = db.get("sent_at")?.toLongOrNull() ?: 0; set(v) = db.put("sent_at", v.toString())
-    var logOk: Boolean; get() = db.get("log_ok") == "1"; set(v) = db.put("log_ok", if (v) "1" else "0")
     /** The relay no longer knows this phone (another phone was paired). Cleared by pairing again. */
     var revoked: Boolean; get() = db.get("revoked") == "1"; set(v) = db.put("revoked", if (v) "1" else "0")
     /** The last clip from the Mac could not be decrypted. Cleared by the next good one and by pairing. */
@@ -107,8 +106,6 @@ class Cfg(private val db: Db) {
         val at = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         db.put("activity", (listOf("$at  $line") + activity.lines().filter { it.isNotBlank() }).take(6).joinToString("\n"))
     }
-    /** Do not interrupt the user with the log-access prompt before this time. */
-    var nextPromptAt: Long; get() = db.get("next_prompt")?.toLongOrNull() ?: 0; set(v) = db.put("next_prompt", v.toString())
     var beat: Long; get() = db.get("beat")?.toLongOrNull() ?: 0; set(v) = db.put("beat", v.toString())
 
     val paired: Boolean get() = relay != null && user != null && device != null && token != null && Crypto.hasKeys()

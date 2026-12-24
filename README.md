@@ -25,7 +25,6 @@ nobody collects are deleted after 3 days. There is no Firebase and no push servi
 | A Cloudflare account | Free plan is enough. Hosts the relay. |
 | A Mac | macOS 13 or newer. Xcode or the Command Line Tools (`xcode-select --install`). |
 | An Android phone | Android 8 or newer. Android 13+ recommended (hides the notification row). Google Play services (for the QR scanner). |
-| A USB cable | Not needed, except for the log-access alternative. |
 
 ## Setup (about 30 minutes, once)
 
@@ -107,13 +106,6 @@ a 1-pixel window. It does not have access to screen content. No computer is need
 
 The Clips tab then shows **Auto on**. The **Clip sync** tile is optional (swipe down twice → pencil → drag it in).
 
-**Alternative without accessibility:** log access, which needs `adb` once and Android's approval after every restart:
-```bash
-adb shell pm grant app.clipsync android.permission.READ_LOGS
-adb shell appops set app.clipsync SYSTEM_ALERT_WINDOW allow
-```
-Then force-stop and reopen ClipSync and choose **Allow one-time access**. It is not used while copy detection is on.
-
 ---
 
 ## Using it
@@ -137,8 +129,7 @@ pasteboard items on the Mac, anything over 64 KB, anything that is not text. Cli
 are marked and never sent back.
 
 ### After a phone reboot
-Nothing to do: Android starts copy detection again after the first unlock. (With the log-access alternative, tap
-**Allow one-time access** when Android asks.)
+Nothing to do: Android starts copy detection again after the first unlock.
 
 ### Updating
 Push to the default branch; the Android workflow builds a new signed APK. Install it over the old one (settings
@@ -168,8 +159,8 @@ adb logcat -s ClipSync
 ```
 Copy some text on the phone and wait 3 seconds. A healthy run prints:
 ```
-watcher started; READ_LOGS=true overlay=true
 accessibility service connected
+watcher started; accessibility=true overlay=false
 relay socket open
 clipboard event, will try to read
 Copy read, sending (N characters)

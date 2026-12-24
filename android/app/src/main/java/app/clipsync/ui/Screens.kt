@@ -1,8 +1,5 @@
 package app.clipsync.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -43,9 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,15 +54,11 @@ class UiState {
     var paired by mutableStateOf(false)
     var autoOn by mutableStateOf(false)
     var watcherAlive by mutableStateOf(false)
-    var logOk by mutableStateOf(true)
     var access by mutableStateOf(false)
     var accessRuns by mutableStateOf(false)
     var crash by mutableStateOf("")
     var activity by mutableStateOf("")
-    /** Auto mode can notice copies, one way or the other. */
-    val detects get() = accessRuns || logOk
     var history by mutableStateOf(emptyList<Db.Hist>())
-    var readLogs by mutableStateOf(false)
     var overlay by mutableStateOf(false)
     var battery by mutableStateOf(false)
     var pairing by mutableStateOf(false)
@@ -84,8 +75,6 @@ class Actions(
     val overlaySettings: () -> Unit,
     val accessSettings: () -> Unit,
     val appInfo: () -> Unit,
-    val fixLogs: () -> Unit,
-    val pkg: String,
 )
 
 @Composable
@@ -178,10 +167,10 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                         when {
                             !s.autoOn -> "Auto off"
                             !s.watcherAlive -> "Auto starting…"
-                            !s.detects -> if (s.access) "Detection stopped" else "Needs setup"
+                            !s.accessRuns -> if (s.access) "Detection stopped" else "Needs setup"
                             else -> "Auto on"
                         },
-                        if (s.autoOn && s.watcherAlive && s.detects) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
+                        if (s.autoOn && s.watcherAlive && s.accessRuns) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
                     )
                 }
                 if (!s.paired) {
@@ -191,10 +180,10 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                     Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile, or choose Send to Mac for selected text. Clips from the Mac arrive on their own in auto mode too.", style = T.body.copy(color = p.sub))
                     Button("Sync now", p) { a.syncNow() }
                 }
-                if (s.autoOn && !s.detects && s.access) {
+                if (s.autoOn && !s.accessRuns && s.access) {
                     Text("“ClipSync copy detection” is on, but Android has stopped it. Turn it off and on again.", style = T.body.copy(color = p.warn))
                     Button("Open settings", p) { a.accessSettings() }
-                } else if (s.autoOn && !s.detects) {
+                } else if (s.autoOn && !s.accessRuns) {
                     Text("One switch is missing: ClipSync cannot notice your copies yet. Turn on “ClipSync copy detection” under Installed apps.", style = T.body.copy(color = p.warn))
                     Button("Turn on", p) { a.accessSettings() }
                     Text("If it is greyed out or says “Restricted setting”: tap App info, then ⋮ at the top right, then Allow restricted settings, and try again.", style = T.small.copy(color = p.sub))
@@ -223,23 +212,6 @@ private fun Check(ok: Boolean, label: String, p: Palette) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(if (ok) p.good else p.warn))
         Spacer(Modifier.size(10.dp))
         Text(label, style = T.body.copy(color = p.text))
-    }
-}
-
-@Composable
-private fun Command(cmd: String, p: Palette) {
-    val ctx = LocalContext.current
-    val hf = LocalHapticFeedback.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.row).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(cmd, style = T.mono.copy(color = p.text), modifier = Modifier.weight(1f))
-        Spacer(Modifier.size(8.dp))
-        Text(
-            "Copy", style = T.small.copy(color = p.accent, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                hf.performHapticFeedback(HapticFeedbackType.LongPress)
-                ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("adb", cmd))
-            }.padding(8.dp),
-        )
     }
 }
 
@@ -274,18 +246,6 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
                     Button("Battery", p) { a.batterySettings() }
                     Button("Overlay", p, primary = false) { a.overlaySettings() }
                 }
-            }
-        }
-        if (!s.access) item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.row).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Alternative: log access", style = T.h.copy(color = p.text))
-                Text("Only if you do not want to use Accessibility. Run both from a computer with USB debugging, then force-stop and reopen this app. Android asks again after every restart.", style = T.body.copy(color = p.sub))
-                Command("adb shell pm grant ${a.pkg} android.permission.READ_LOGS", p)
-                Command("adb shell appops set ${a.pkg} SYSTEM_ALERT_WINDOW allow", p)
-                Check(s.readLogs, "Log access (READ_LOGS)", p)
-                Check(s.overlay, "Draw over other apps", p)
-                Check(s.logOk, "Log access approved", p)
-                if (s.autoOn && s.readLogs && !s.logOk) Button("Ask for log access", p, primary = false) { a.fixLogs() }
             }
         }
     }

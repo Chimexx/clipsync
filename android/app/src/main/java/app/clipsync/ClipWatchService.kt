@@ -1,7 +1,5 @@
 package app.clipsync
 
-import android.Manifest
-import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,7 +10,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.net.ConnectivityManager
@@ -23,7 +20,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -35,9 +31,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -45,12 +38,11 @@ import java.util.concurrent.TimeUnit
 /**
  * Auto mode. Runs in the :watch process with no UI code.
  *
- * Android only lets the focused app read the clipboard. When the clipboard changes (listener) or
- * Android logs that it refused us (logcat, needs READ_LOGS), we show a 1-pixel focusable overlay
- * for a moment so we are "focused", read the clip, and remove the overlay.
+ * Android only lets the focused app read the clipboard. When [ClipAccessService] notices a copy, we show a
+ * 1-pixel focusable overlay for a moment so we are "focused", read the clip, and remove the overlay.
  *
- * A crash here is worse than it looks: Android restarts the service, but in the background, where it cannot
- * regain log access. So nothing may throw out of a callback or thread (see [safely]).
+ * A crash here is worse than it looks: it also disconnects copy detection, and Android may not start that again.
+ * So nothing may throw out of a callback or thread (see [safely]).
  *
  * State is touched on the main thread only, except where marked @Volatile.
  *
@@ -82,7 +74,6 @@ class ClipWatchService : Service() {
         override fun run() {
             safely("heartbeat") {
                 Cfg.of(this@ClipWatchService).beat = System.currentTimeMillis()
-                checkLogReader(fromCommand = false)
             }
             main.postDelayed(this, 60_000)
         }
@@ -108,7 +99,7 @@ class ClipWatchService : Service() {
             network = conn.activeNetwork
             conn.registerDefaultNetworkCallback(networkCallback)
         }
-        Log.i(TAG, "watcher started; READ_LOGS=${logsGranted()} overlay=${Settings.canDrawOverlays(this)}")
+        Log.i(TAG, "watcher started; accessibility=${ClipAccessService.instance != null} overlay=${Settings.canDrawOverlays(this)}")
         openSocket()
         sync()
         main.postDelayed(beat, 2_000)
@@ -122,7 +113,7 @@ class ClipWatchService : Service() {
         } catch (e: Exception) { Log.w(TAG, "startForeground refused: $e"); false }
     }
 
-    /** Called on every start request: from the app opening, the watchdog, boot, and the "Fix" button. */
+    /** Called on every start request: from the app opening, the watchdog, boot and pairing. */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!running) return START_NOT_STICKY
         goForeground()   // every startForegroundService() call has to be answered with this, or Android crashes the app
@@ -133,10 +124,6 @@ class ClipWatchService : Service() {
             if (keep) {
                 cfg.beat = System.currentTimeMillis()
                 if (intent?.action == ACTION_RECONNECT) { reconnectSocket(); sync() }
-                val force = intent?.action == ACTION_RESTART_LOGS
-                checkLogReader(fromCommand = true, force = force)
-                // If the user has just tapped "Don't allow", Android repeats that answer for a minute without asking. Try once more after it.
-                if (force) main.postDelayed({ safely("log retry") { checkLogReader(fromCommand = true, force = true) } }, LogAccessPolicy.DECISION_CACHE_MS + 1_000)
             }
         }
         if (!keep) {
@@ -157,13 +144,12 @@ class ClipWatchService : Service() {
             safely("cleanup") { unregisterReceiver(screen) }
             safely("cleanup") { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         }
-        reader?.shut(); reader = null
         socket?.cancel(); socket = null
         removeOverlay()
         work.shutdown()        // lets a clip that was just read reach the outbox
         net.shutdownNow()
         Log.i(TAG, "watcher stopped")
-        safely("cleanup") { Cfg.of(this).apply { beat = 0; logOk = false } }
+        safely("cleanup") { Cfg.of(this).beat = 0 }
         super.onDestroy()
     }
 
@@ -172,118 +158,14 @@ class ClipWatchService : Service() {
             // Handler timers stand still while the phone sleeps, so catch up now.
             if (socket == null) reconnectSocket()
             sync()
-            if (intent.action == Intent.ACTION_USER_PRESENT) {
-                if (grabWanted) requestGrab(grabFresh, 1_000)
-                main.postDelayed({ safely("unlock check") { checkLogReader(fromCommand = false) } }, 2_000)
-            }
+            if (intent.action == Intent.ACTION_USER_PRESENT && grabWanted) requestGrab(grabFresh, 1_000)
         }
     }
 
-    // ---- triggers ----------------------------------------------------------
-    // The reliable trigger is the system log: when another app sets the clipboard, Android logs
-    // "Denying clipboard access to <our package>" because we are not focused. (The clipboard listener
-    // alone is not delivered to a background app.) Reading logs needs READ_LOGS plus, on Android 13+,
-    // the user's approval each time the reader starts. LogAccessPolicy has the rules; the important one
-    // is that a reader that works must be left alone, and that testing access by opening a second
-    // connection is itself a new request.
-
-    private var reader: LogReader? = null
-
-    private fun logsGranted() = checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
-
-    /** True while one of our activities is on screen (they live in the main process). */
-    private fun onTop(): Boolean = getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().any {
-        it.uid == applicationInfo.uid && it.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-    }
+    // Copies are noticed by ClipAccessService. The clipboard listener above only fires while ClipSync itself has focus.
 
     private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
         !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-
-    private fun checkLogReader(fromCommand: Boolean, force: Boolean = false) {
-        if (!running) return
-        if (ClipAccessService.instance != null) return   // copies are noticed without the log; never prompt for it
-        val cfg = Cfg.of(this)
-        val r = reader
-        val top = onTop()
-        val ok = r != null && r.alive && (r.approved || Build.VERSION.SDK_INT < 33)
-        if (cfg.logOk != ok) cfg.logOk = ok
-        if (top && !fromCommand) return   // do not nag on a timer while the user is in the app
-        val action = LogAccessPolicy.decide(LogAccessPolicy.State(
-            sdk = Build.VERSION.SDK_INT, granted = logsGranted(),
-            alive = r?.alive == true, approved = r?.approved == true,
-            ageMs = if (r == null) 0 else SystemClock.elapsedRealtime() - r.startedAt,
-            onTop = top,
-            canPrompt = cfg.paired && Settings.canDrawOverlays(this) && unlocked() && System.currentTimeMillis() >= cfg.nextPromptAt,
-            force = force,
-        ))
-        if (action != LogAccessPolicy.Action.NONE || !ok) Log.i(TAG, "log reader check: working=$ok onTop=$top force=$force -> $action")
-        when (action) {
-            LogAccessPolicy.Action.NONE -> {}
-            LogAccessPolicy.Action.START -> {
-                r?.shut()
-                reader = LogReader().also { it.start() }
-            }
-            LogAccessPolicy.Action.PROMPT -> {
-                cfg.nextPromptAt = System.currentTimeMillis() + PROMPT_AGAIN_MS   // shortened once access is granted
-                // Allowed from the background because the app holds "draw over other apps".
-                startActivity(Intent(this, LogAccessActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-            }
-        }
-    }
-
-    /** One `logcat` process and the thread that reads it. */
-    private inner class LogReader : Thread("logcat-watch") {
-        val startedAt = SystemClock.elapsedRealtime()
-        @Volatile var approved = false; private set
-        @Volatile private var ended = false
-        @Volatile private var proc: Process? = null
-        val alive: Boolean get() = !ended
-
-        init { isDaemon = true }
-
-        fun shut() { ended = true; proc?.destroy() }
-
-        override fun run() {
-            try {
-                // From now on only: older lines would make us send whatever is on the clipboard as if it were new.
-                val since = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
-                val p = ProcessBuilder(
-                    "logcat", "-v", "brief", "-T", since,
-                    "ClipboardService:*", "ActivityTaskManager:I", "LogcatManagerService:D", "*:S",
-                ).redirectErrorStream(true).start()
-                proc = p
-                if (ended) { p.destroy(); return }
-                Log.i(TAG, "log reader started")
-                p.inputStream.bufferedReader().use { input ->
-                    while (!ended) {
-                        val l = input.readLine() ?: break
-                        val denial = LogLines.isDenial(l, packageName)
-                        if (!approved && LogLines.provesAccess(l)) { approved = true; onApproved(this) }
-                        if (denial) requestGrab(fresh = true)
-                    }
-                }
-            } catch (e: Exception) {
-                if (!ended) Log.w(TAG, "log reader failed: $e")   // destroy() from shut() also ends the read this way
-            } finally {
-                val unexpected = !ended
-                ended = true
-                proc?.destroy()
-                if (unexpected && running) {
-                    Log.w(TAG, "log reader ended by itself")
-                    main.postDelayed({ safely("log reader restart") { checkLogReader(fromCommand = false) } }, 5_000)
-                }
-            }
-        }
-    }
-
-    private fun onApproved(r: LogReader) = main.post {
-        if (!running || r !== reader) return@post
-        Log.i(TAG, "log reader is receiving system lines")
-        safely("log status") {
-            Cfg.of(this).apply { logOk = true; nextPromptAt = System.currentTimeMillis() + 10 * 60_000L }
-        }
-        requestGrab(fresh = false, delay = 1_500)   // pick up what was copied while we could not see it
-    }
 
     // ---- live connection to the relay: Mac copies arrive without opening the app -----
     // OkHttp's own ping notices a dead connection; every other end (closing, failure) goes through socketEnded().
@@ -510,10 +392,6 @@ class ClipWatchService : Service() {
         var instance: ClipWatchService? = null
             private set
 
-        /** After an unanswered or refused log-access prompt, do not bring it up again by ourselves for this long. */
-        private const val PROMPT_AGAIN_MS = 6 * 3600_000L
-
-        private const val ACTION_RESTART_LOGS = "app.clipsync.RESTART_LOGS"
         private const val ACTION_RECONNECT = "app.clipsync.RECONNECT"
         private const val ACTION_STOP = "app.clipsync.STOP"
 
@@ -526,9 +404,6 @@ class ClipWatchService : Service() {
 
         /** Not stopService(): if the service is still starting up, that crashes the app ("did not then call startForeground"). */
         fun stop(ctx: Context) = command(ctx, ACTION_STOP)
-
-        /** Ask for log access again (shows Android's prompt if the app is on screen). Starts the watcher if needed. */
-        fun restartLogs(ctx: Context) = command(ctx, ACTION_RESTART_LOGS)
 
         /** After pairing: use the new keys and address. */
         fun reconnect(ctx: Context) = command(ctx, ACTION_RECONNECT)
