@@ -60,6 +60,10 @@ class UiState {
     var autoOn by mutableStateOf(false)
     var watcherAlive by mutableStateOf(false)
     var logOk by mutableStateOf(true)
+    var access by mutableStateOf(false)
+    var activity by mutableStateOf("")
+    /** Auto mode can notice copies, one way or the other. */
+    val detects get() = access || logOk
     var history by mutableStateOf(emptyList<Db.Hist>())
     var readLogs by mutableStateOf(false)
     var overlay by mutableStateOf(false)
@@ -76,6 +80,8 @@ class Actions(
     val unpair: () -> Unit,
     val batterySettings: () -> Unit,
     val overlaySettings: () -> Unit,
+    val accessSettings: () -> Unit,
+    val appInfo: () -> Unit,
     val fixLogs: () -> Unit,
     val pkg: String,
 )
@@ -170,22 +176,24 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                         when {
                             !s.autoOn -> "Auto off"
                             !s.watcherAlive -> "Auto starting…"
-                            !s.logOk -> "Needs log access"
+                            !s.detects -> "Needs setup"
                             else -> "Auto on"
                         },
-                        if (s.autoOn && s.watcherAlive && s.logOk) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
+                        if (s.autoOn && s.watcherAlive && s.detects) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
                     )
                 }
                 if (!s.paired) {
                     Text("Scan the QR code shown by the Mac app to pair.", style = T.body.copy(color = p.sub))
                     Button(if (s.pairing) "Pairing…" else "Scan QR code", p) { if (!s.pairing) a.scanQr() }
                 } else {
-                    Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile. Clips from the Mac arrive on their own in auto mode too.", style = T.body.copy(color = p.sub))
+                    Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile, or choose Send to Mac for selected text. Clips from the Mac arrive on their own in auto mode too.", style = T.body.copy(color = p.sub))
                     Button("Sync now", p) { a.syncNow() }
                 }
-                if (s.autoOn && s.watcherAlive && !s.logOk) {
-                    Text("Android has not approved log access, so copies are not detected. Tap Fix, then choose “Allow one-time access” when Android asks. If you chose “Don’t allow”, Android asks again only after a minute.", style = T.body.copy(color = p.warn))
-                    Button("Fix", p) { a.fixLogs() }
+                if (s.autoOn && !s.detects) {
+                    Text("One switch is missing: ClipSync cannot notice your copies yet. Turn on “ClipSync copy detection” under Installed apps.", style = T.body.copy(color = p.warn))
+                    Button("Turn on", p) { a.accessSettings() }
+                    Text("If it is greyed out or says “Restricted setting”: tap App info, then ⋮ at the top right, then Allow restricted settings, and try again.", style = T.small.copy(color = p.sub))
+                    Button("App info", p, primary = false) { a.appInfo() }
                 }
                 s.message?.let { Text(it, style = T.small.copy(color = p.warn)) }
             }
@@ -235,15 +243,21 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(Modifier.fillMaxWidth().glass(haze, p).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Auto sync setup", style = T.h.copy(color = p.text))
-                Text("One time, from a computer with Google's platform-tools and USB debugging on. Run both, then force-stop and reopen this app.", style = T.body.copy(color = p.sub))
-                Command("adb shell pm grant ${a.pkg} android.permission.READ_LOGS", p)
-                Command("adb shell appops set ${a.pkg} SYSTEM_ALERT_WINDOW allow", p)
-                Check(s.readLogs, "Log access (READ_LOGS)", p)
-                Check(s.overlay, "Draw over other apps", p)
+                Text("Copy detection", style = T.h.copy(color = p.text))
+                Text("Turn on “ClipSync copy detection” under Accessibility, Installed apps. It notices the “Copied” message and taps on “Copy”; it cannot read your screen. No computer needed, and it stays on after a restart.", style = T.body.copy(color = p.sub))
+                Check(s.access, "Copy detection on", p)
                 Check(s.battery, "Battery optimization off", p)
-                Check(s.logOk, "Android approved log access (Android 13+ asks each time the watcher starts)", p)
-                if (s.autoOn && !s.logOk) Button("Ask for log access again", p, primary = false) { a.fixLogs() }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button("Accessibility", p) { a.accessSettings() }
+                    Button("App info", p, primary = false) { a.appInfo() }
+                }
+                Text("Greyed out or “Restricted setting”? In App info tap ⋮ at the top right, then Allow restricted settings.", style = T.small.copy(color = p.sub))
+            }
+        }
+        if (s.activity.isNotBlank()) item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.row).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent activity", style = T.h.copy(color = p.text))
+                Text(s.activity, style = T.small.copy(color = p.sub))
             }
         }
         item {
@@ -254,6 +268,18 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
                     Button("Battery", p) { a.batterySettings() }
                     Button("Overlay", p, primary = false) { a.overlaySettings() }
                 }
+            }
+        }
+        if (!s.access) item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.row).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Alternative: log access", style = T.h.copy(color = p.text))
+                Text("Only if you do not want to use Accessibility. Run both from a computer with USB debugging, then force-stop and reopen this app. Android asks again after every restart.", style = T.body.copy(color = p.sub))
+                Command("adb shell pm grant ${a.pkg} android.permission.READ_LOGS", p)
+                Command("adb shell appops set ${a.pkg} SYSTEM_ALERT_WINDOW allow", p)
+                Check(s.readLogs, "Log access (READ_LOGS)", p)
+                Check(s.overlay, "Draw over other apps", p)
+                Check(s.logOk, "Log access approved", p)
+                if (s.autoOn && s.readLogs && !s.logOk) Button("Ask for log access", p, primary = false) { a.fixLogs() }
             }
         }
     }
@@ -269,7 +295,7 @@ private fun SettingsScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisba
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Auto mode", style = T.h.copy(color = p.text))
-                        Text("Send every copy to the Mac. Needs the Setup steps.", style = T.small.copy(color = p.sub))
+                        Text("Send every copy to the Mac. Needs copy detection, see Setup.", style = T.small.copy(color = p.sub))
                     }
                     Switch(
                         s.autoOn, { hf.performHapticFeedback(HapticFeedbackType.LongPress); a.setAuto(it) },

@@ -25,7 +25,7 @@ nobody collects are deleted after 3 days. There is no Firebase and no push servi
 | A Cloudflare account | Free plan is enough. Hosts the relay. |
 | A Mac | macOS 13 or newer. Xcode or the Command Line Tools (`xcode-select --install`). |
 | An Android phone | Android 8 or newer. Android 13+ recommended (hides the notification row). Google Play services (for the QR scanner). |
-| A USB cable | Once, to grant two permissions for auto mode. |
+| A USB cable | Not needed, except for the log-access alternative. |
 
 ## Setup (about 30 minutes, once)
 
@@ -93,30 +93,26 @@ No Xcode? Run **Actions → Mac helper (manual) → Run workflow** and download 
 Pairing again at any time rotates all keys and replaces the phone.
 
 ### 6. Turn on auto mode on the phone (one time)
-Without this step ClipSync still works, but you must tap **Sync now** or the Quick Settings tile to send a
-phone copy. Android only lets the focused app read the clipboard; auto mode gets around that with a
-1-pixel overlay and a log watcher, which need two permissions that only `adb` can grant.
+Without this step ClipSync still works, but you must tap **Sync now**, the Quick Settings tile, or **Send to Mac** in the
+text-selection menu. Android does not tell background apps about copies, so auto mode uses an accessibility service: it notices
+the "Copied to clipboard" message (Samsung phones show it for every copy) and taps on **Copy**, then reads the clipboard through
+a 1-pixel window. It does not have access to screen content. No computer is needed.
 
-1. **On the Mac** install Google's platform-tools (about 17 MB, no Android Studio): `brew install android-platform-tools`
-2. **On the phone** open Settings → About phone → tap **Build number** 7 times. Then Settings → System →
-   Developer options → turn on **USB debugging** (on Xiaomi/Oppo/Vivo also **USB debugging (Security settings)**).
-3. Connect the phone by USB, set the USB mode to **File transfer**, run `adb devices`, and tap **Allow** on the
-   phone's prompt (tick "Always allow"). The device must show as `device`, not `unauthorized`.
-4. Grant the permissions:
-   ```bash
-   adb shell pm grant app.clipsync android.permission.READ_LOGS
-   adb shell appops set app.clipsync SYSTEM_ALERT_WINDOW allow
-   ```
-5. **Force-stop** ClipSync (Settings → Apps → ClipSync → Force stop) and reopen it.
-6. In the app, **Setup** tab: all three checks should be green. Tap **Battery** and allow the battery
-   optimization exemption. On Xiaomi, Oppo, Vivo, Samsung and similar, also allow **autostart** for ClipSync.
-7. **Settings** tab → turn on **Auto mode**. Android 13+ asks "Allow access to logs?"; tap **Allow one-time access**.
-   This is essential: auto mode learns about copies from the system log, so if the prompt is dismissed or times out,
-   nothing is detected. The Clips tab then shows **Needs log access** with a **Fix** button that asks again.
-8. Optional: add the **Clip sync** tile (swipe down twice → pencil → drag it in). One tap sends the clipboard and
-   fetches anything waiting.
+1. In ClipSync: **Settings** tab → turn on **Auto mode**.
+2. **Setup** tab → **Accessibility** → **Installed apps** → **ClipSync copy detection** → turn it on.
+3. If it is greyed out or says **Restricted setting** (Android 13+ does this for apps not from a store): **Setup** tab → **App info**
+   → **⋮** at the top right → **Allow restricted settings**, then repeat step 2. The menu entry only appears after you have tried
+   step 2 once. If your phone does not have it: `adb shell appops set app.clipsync ACCESS_RESTRICTED_SETTINGS allow`.
+4. Tap **Battery** and allow the exemption. On Samsung also add ClipSync to **Never sleeping apps**; on Xiaomi, Oppo, Vivo allow **autostart**.
 
-You can unplug the phone. The permissions stay until you uninstall the app.
+The Clips tab then shows **Auto on**. The **Clip sync** tile is optional (swipe down twice → pencil → drag it in).
+
+**Alternative without accessibility:** log access, which needs `adb` once and Android's approval after every restart:
+```bash
+adb shell pm grant app.clipsync android.permission.READ_LOGS
+adb shell appops set app.clipsync SYSTEM_ALERT_WINDOW allow
+```
+Then force-stop and reopen ClipSync and choose **Allow one-time access**. It is not used while copy detection is on.
 
 ---
 
@@ -141,11 +137,8 @@ pasteboard items on the Mac, anything over 64 KB, anything that is not text. Cli
 are marked and never sent back.
 
 ### After a phone reboot
-Unlock the phone. Android 13+ requires a new approval for log access each time the watcher starts, and only shows that prompt
-for an app that is on screen. So a few seconds after the unlock ClipSync brings up Android's prompt by itself: tap
-**Allow one-time access**. The same happens if Android ever stops the watcher. If you dismiss it, ClipSync does not ask again
-by itself for six hours; open the app or tap **Fix** to do it sooner. The `adb` permissions, pairing and Auto mode setting
-all survive reboots.
+Nothing to do: Android starts copy detection again after the first unlock. (With the log-access alternative, tap
+**Allow one-time access** when Android asks.)
 
 ### Updating
 Push to the default branch; the Android workflow builds a new signed APK. Install it over the old one (settings
@@ -161,8 +154,8 @@ and pairing are kept). For the Mac app, pull and run `./build-app.sh` again, the
 | **Phone: "relay refused this code"** | The code expired (2 minutes) or the relay address differs. Make a new code. |
 | **Scan QR code closes the app** | Use a build from the current repo (older builds had a code-shrinking bug). |
 | **`adb: device unauthorized`** | Unlock the phone, tap Allow on the USB-debugging prompt. Still nothing: `adb kill-server`, Developer options → *Revoke USB debugging authorizations*, replug. Try File transfer mode and another cable. |
-| **Setup checks stay red** | Re-run both `adb` commands, then force-stop and reopen the app. On Xiaomi etc. enable *USB debugging (Security settings)*. |
-| **Phone copies don't reach the Mac, but Sync now works** | Most often Android's log-access prompt was missed. If the Clips tab shows **Needs log access**, tap **Fix** and choose *Allow one-time access*. Otherwise see the log check below. |
+| **Copy detection is greyed out or turns itself off** | See step 6.3. Some battery savers turn accessibility services off; add ClipSync to *Never sleeping apps*. |
+| **Phone copies don't reach the Mac, but Sync now works** | Open **Setup**: *Copy detection on* must be green. Copy something and look at **Recent activity** there. No new line: the copy was not noticed (that app shows no "Copied" message; use **Send to Mac**). "no focus" or "not readable": open an issue with the phone model. "sending": look at the Mac side. |
 | **Mac copies don't reach the phone until I open the app** | Auto mode (the live connection) is off or the watcher was stopped. Open the app; check **Active apps**. |
 | **Works for a while, then stops** | Battery optimization or autostart is limiting the app. Redo the battery exemption and allow autostart for ClipSync. |
 | **Mac asks to allow pasting (macOS 15.4+)** | Only for *Send Mac copies automatically*: System Settings → Privacy & Security → Paste from Other Apps → ClipSync → Allow. |
@@ -176,16 +169,11 @@ adb logcat -s ClipSync
 Copy some text on the phone and wait 3 seconds. A healthy run prints:
 ```
 watcher started; READ_LOGS=true overlay=true
+accessibility service connected
 relay socket open
-log reader started
-log reader is receiving system lines
 clipboard event, will try to read
-clip read, N chars
-queued -> true
+Copy read, sending (N characters)
 ```
-No `log reader is receiving system lines` (and `log reader check: working=false`) means Android has not approved
-log access (use **Fix** in the app). `READ_LOGS=false` or `overlay=false` means the `adb` grants are missing. `overlay never got focus` means the
-phone's Android skin blocks the overlay trick (open an issue with the phone model and Android version).
 For crashes: `adb logcat -d | grep -B2 -A25 "FATAL EXCEPTION"`.
 
 ---
@@ -197,8 +185,8 @@ For crashes: `adb logcat -d | grep -B2 -A25 "FATAL EXCEPTION"`.
 * Anyone who scans a pairing QR code within its 2-minute window can pair as your phone. Show it only to yourself.
 * Treat the release keystore and the Cloudflare token as secrets. If either leaks, rotate it (new token; for the
   keystore, make a new one, which means uninstalling and reinstalling the app once).
-* Auto mode uses a protected log permission and a draw-over-apps overlay. That is why the app is sideloaded and
-  not suitable for the Play Store.
+* Auto mode uses an accessibility service that receives "message shown" and "button tapped" events, but not window content.
+  Some banking apps object to any enabled accessibility service; turn it off for them if needed.
 
 ## Development
 * `cd relay && npm ci && npm test` (integration tests against a local Worker)

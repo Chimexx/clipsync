@@ -45,6 +45,8 @@ class MainActivity : ComponentActivity() {
                     overlaySettings = {
                         open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                     },
+                    accessSettings = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    appInfo = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
                     fixLogs = { ClipWatchService.restartLogs(this) },
                     pkg = packageName,
                 ),
@@ -99,8 +101,10 @@ class MainActivity : ComponentActivity() {
             val cfg = Cfg.of(c)
             val paired = cfg.paired; val auto = cfg.auto; val alive = ClipWatchService.isAlive(c); val logOk = cfg.logOk
             val revoked = cfg.revoked; val h = Db.of(c).history()
+            val access = ClipAccessService.enabled(c); val activity = cfg.activity
             withContext(Dispatchers.Main) {
                 ui.paired = paired; ui.autoOn = auto; ui.watcherAlive = alive; ui.logOk = logOk; ui.history = h
+                ui.access = access; ui.activity = activity
                 ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
                 ui.overlay = Settings.canDrawOverlays(c)
                 ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)

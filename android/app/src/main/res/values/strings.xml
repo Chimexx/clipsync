@@ -2,5 +2,8 @@
 <resources>
     <string name="app_name">ClipSync</string>
     <string name="tile_label">Clip sync</string>
+    <string name="send_label">Send to Mac</string>
+    <string name="access_label">ClipSync copy detection</string>
+    <string name="access_description">Notices when you copy text, so ClipSync can send it to your Mac. It sees the “Copied” message and taps on “Copy”. It cannot read what is on your screen.</string>
     <string name="fgs_subtype">Watches for clipboard changes so copies sync to the Mac without a tap.</string>
 </resources>

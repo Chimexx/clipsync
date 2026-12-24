@@ -63,6 +63,40 @@
             </intent-filter>
         </service>
 
+        <activity
+            android:name=".SendActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/send_label"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ClipSync.Grab">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!-- Notices copies. Turned on by the user under Settings > Accessibility. -->
+        <service
+            android:name=".ClipAccessService"
+            android:exported="true"
+            android:label="@string/access_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:process=":watch">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/clip_access" />
+        </service>
+
         <!-- Always-on watcher, in its own small process with no Compose loaded. -->
         <service
             android:name=".ClipWatchService"

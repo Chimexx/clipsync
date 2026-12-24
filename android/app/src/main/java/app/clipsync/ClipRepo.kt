@@ -31,15 +31,23 @@ object ClipRepo {
     private const val DUP_WINDOW_MS = 10_000L
 
     /** [visible] is false when Android gave us nothing at all: not focused yet, or the clipboard is empty. */
-    class Local(val visible: Boolean, val text: String?)
+    class Local(val visible: Boolean, val text: String?, val stamp: Long = 0, val unchanged: Boolean = false)
 
     /** DONE: nothing left to send. RETRY: offline or relay trouble. REVOKED: this phone is no longer paired. */
     enum class Flush { DONE, RETRY, REVOKED }
 
-    /** Reads the current clipboard. Text is null if it is ours (marked), sensitive or not text. Call only while focused. */
-    fun readLocal(ctx: Context): Local = try {
-        val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip
-        if (clip == null) Local(false, null) else Local(true, textOf(clip))
+    /**
+     * Reads the current clipboard. Text is null if it is ours (marked), sensitive or not text. Call only while focused.
+     * If it was set at [lastStamp] it is not read at all, which also avoids Android's "pasted from your clipboard" message.
+     */
+    fun readLocal(ctx: Context, lastStamp: Long = 0): Local = try {
+        val cm = ctx.getSystemService(ClipboardManager::class.java)
+        val stamp = cm.primaryClipDescription?.timestamp ?: 0
+        if (stamp != 0L && stamp == lastStamp) Local(true, null, stamp, unchanged = true)
+        else {
+            val clip = cm.primaryClip
+            if (clip == null) Local(false, null) else Local(true, textOf(clip), stamp)
+        }
     } catch (e: Exception) {
         Log.w(TAG, "clipboard read failed: $e"); Local(false, null)
     }
@@ -63,17 +71,18 @@ object ClipRepo {
      * Encrypts [text] and stores it in the outbox; no network. Returns false if skipped. Call [flush] afterwards.
      * [catchUp]: the text was merely sitting on the clipboard (app opened, watcher restarted), not freshly copied,
      * so never resend something we already sent or received (it would overwrite the other device's clipboard).
+     * [force]: the user asked for exactly this text, so send it whatever happened before.
      */
-    @Synchronized fun queue(ctx: Context, text: String, catchUp: Boolean = false): Boolean = try {
+    @Synchronized fun queue(ctx: Context, text: String, catchUp: Boolean = false, force: Boolean = false): Boolean = try {
         val cfg = Cfg.of(ctx)
         val dev = cfg.device
         val now = System.currentTimeMillis()
         if (!cfg.paired || dev == null || text.toByteArray().size > MAX_BYTES) false
         else {
             val fp = Crypto.fingerprint(text)
-            val skip = (catchUp && (fp == cfg.lastSentFp || fp == cfg.lastRecvFp)) ||
+            val skip = !force && ((catchUp && (fp == cfg.lastSentFp || fp == cfg.lastRecvFp)) ||
                 (fp == cfg.lastRecvFp && now - cfg.lastRecvAt in 0 until ECHO_WINDOW_MS) || // echo of a clip we just wrote
-                (fp == cfg.lastSentFp && now - cfg.lastSentAt in 0 until DUP_WINDOW_MS)
+                (fp == cfg.lastSentFp && now - cfg.lastSentAt in 0 until DUP_WINDOW_MS))
             if (skip) false
             else {
                 val id = UUID.randomUUID().toString()

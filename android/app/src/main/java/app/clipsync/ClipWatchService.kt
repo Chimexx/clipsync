@@ -17,6 +17,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -71,6 +72,12 @@ class ClipWatchService : Service() {
 
     private val listener = ClipboardManager.OnPrimaryClipChangedListener { requestGrab(fresh = true) }
 
+    /** From [ClipAccessService]. After a tap on "Copy" the app may need a moment to fill the clipboard, so look twice. */
+    fun onCopySignal(s: CopySignals.Signal) =
+        if (s == CopySignals.Signal.CLICK) requestGrab(fresh = true, delay = 500, again = true) else requestGrab(fresh = true, delay = 200)
+
+    private fun note(line: String) { Log.i(TAG, line); safely("note") { Cfg.of(this).note(line) } }
+
     private val beat = object : Runnable {
         override fun run() {
             safely("heartbeat") {
@@ -81,14 +88,16 @@ class ClipWatchService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private val binder = Binder()
+    override fun onBind(intent: Intent?): IBinder = binder   // ClipAccessService binds only to keep us running
 
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "Clipboard watcher", NotificationManager.IMPORTANCE_MIN))
-        if (!goForeground()) { stopSelf(); return }
+        if (!goForeground() && ClipAccessService.instance == null) { stopSelf(); return }
         running = true
+        instance = this
         cm = getSystemService(ClipboardManager::class.java).also { it.addPrimaryClipChangedListener(listener) }
         safely("screen receiver") {
             val f = IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_ON) }
@@ -130,12 +139,17 @@ class ClipWatchService : Service() {
                 if (force) main.postDelayed({ safely("log retry") { checkLogReader(fromCommand = true, force = true) } }, LogAccessPolicy.DECISION_CACHE_MS + 1_000)
             }
         }
-        if (!keep) { stopSelf(); return START_NOT_STICKY }
+        if (!keep) {
+            ClipAccessService.instance?.release()   // a bound service does not stop
+            stopSelf(); return START_NOT_STICKY
+        }
+        safely("hold") { ClipAccessService.instance?.hold() }
         return START_STICKY
     }
 
     override fun onDestroy() {
         val wasRunning = running
+        if (instance === this) instance = null
         running = false
         main.removeCallbacksAndMessages(null)
         if (wasRunning) {
@@ -187,6 +201,7 @@ class ClipWatchService : Service() {
 
     private fun checkLogReader(fromCommand: Boolean, force: Boolean = false) {
         if (!running) return
+        if (ClipAccessService.instance != null) return   // copies are noticed without the log; never prompt for it
         val cfg = Cfg.of(this)
         val r = reader
         val top = onTop()
@@ -381,16 +396,18 @@ class ClipWatchService : Service() {
     private var overlay: View? = null
     private var grabWanted = false
     private var grabFresh = false
+    private var grabAgain = false
     private var grabTries = 0
     private val grab = Runnable { grabNow() }
 
     /** [fresh]: something was just copied. Otherwise we only look whether we missed a copy. Any thread. */
-    private fun requestGrab(fresh: Boolean, delay: Long = 300) {
+    private fun requestGrab(fresh: Boolean, delay: Long = 300, again: Boolean = false) {
         main.post {
             if (!running) return@post
             if (fresh) Log.i(TAG, "clipboard event, will try to read")
             grabWanted = true
             grabFresh = grabFresh || fresh
+            grabAgain = again
             grabTries = 0
             main.removeCallbacks(grab)
             main.postDelayed(grab, delay)
@@ -408,21 +425,26 @@ class ClipWatchService : Service() {
     private fun grabNow() {
         if (!running || !grabWanted) return
         if (overlay != null) return   // it has not read yet, so it will read the newest clip
-        if (!Settings.canDrawOverlays(this)) { Log.w(TAG, "overlay permission missing; cannot read clipboard"); return }
+        val canDraw = Settings.canDrawOverlays(this)
+        // The accessibility window needs no permission. If it did not get focus, try the ordinary overlay every other time.
+        val access = ClipAccessService.instance?.takeUnless { canDraw && grabTries % 2 == 1 }
+        if (access == null && !canDraw) { note("Copy seen, but no permission to read it"); return }
         if (!unlocked()) { Log.i(TAG, "locked; will read after unlock"); return }
         var reading = false
-        val v = FocusView(this) { view -> if (!reading) { reading = true; readWhileFocused(view, 0) } }
+        val v = FocusView(access ?: this) { view -> if (!reading) { reading = true; readWhileFocused(view, 0) } }
         val lp = WindowManager.LayoutParams(
             1, 1,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            if (access != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             // Focusable on purpose (no FLAG_NOT_FOCUSABLE) so Android treats us as the focused app.
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            // ALT_FOCUSABLE_IM leaves the keyboard with the app below, so it stays open while we look.
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START; title = "ClipSync-grab" }
         try {
-            getSystemService(WindowManager::class.java).addView(v, lp)
+            v.context.getSystemService(WindowManager::class.java).addView(v, lp)
             overlay = v
-            main.postDelayed({ if (overlay === v) { removeOverlay(); retryGrab("overlay never got focus") } }, 2_500)
+            main.postDelayed({ if (overlay === v) { removeOverlay(); retryGrab("Copy seen, but Android gave no focus to read it") } }, 1_500)
         } catch (e: Exception) {
             overlay = null
             retryGrab("could not add overlay: $e")
@@ -431,20 +453,33 @@ class ClipWatchService : Service() {
 
     private fun readWhileFocused(v: View, attempt: Int) {
         if (overlay !== v) return
-        val clip = ClipRepo.readLocal(this)
+        val cfg = Cfg.of(this)
+        val clip = ClipRepo.readLocal(v.context, runCatching { cfg.clipStamp }.getOrDefault(0))
         if (!clip.visible && attempt < 4) {   // the clipboard service can learn about our focus slightly later than we do
             main.postDelayed({ readWhileFocused(v, attempt + 1) }, 80)
             return
         }
         removeOverlay()
+        if (!clip.visible) {
+            if (grabTries >= 3) grabWanted = false   // it really is empty; do not try again on every unlock
+            retryGrab("Copy seen, but the clipboard was empty or not readable")
+            return
+        }
+        if (clip.unchanged && grabAgain) {   // "Copy" was tapped, but nothing is there yet
+            grabAgain = false
+            main.removeCallbacks(grab); main.postDelayed(grab, 1_200)
+            return
+        }
         val fresh = grabFresh
         grabWanted = false; grabFresh = false
+        if (clip.unchanged) { Log.i(TAG, "nothing new on the clipboard"); return }
+        safely("clip stamp") { cfg.clipStamp = clip.stamp }
         val text = clip.text
-        Log.i(TAG, "clip ${if (text == null) "not readable/empty/ours/sensitive" else "read, ${text.length} chars"}")
+        if (text == null) note("Skipped a clip: not text, private, or from the Mac")
         if (text != null) try {
             work.execute {
                 val queued = ClipRepo.queue(applicationContext, text, catchUp = !fresh)
-                Log.i(TAG, "queued -> $queued")
+                note(if (queued) "Copy read, sending (${text.length} characters)" else "Copy read, not sent: already in sync, too long or not paired")
                 if (queued) sync()
             }
         } catch (_: RejectedExecutionException) { /* stopping */ }
@@ -452,20 +487,25 @@ class ClipWatchService : Service() {
 
     private fun retryGrab(why: String) {
         val delay = listOf(1_000L, 3_000L, 8_000L).getOrNull(grabTries++)
-        Log.w(TAG, "$why; ${if (delay == null) "waiting for the next copy or unlock" else "retrying"}")
+        if (delay == null) note(why) else Log.w(TAG, "$why; retrying")
         if (delay != null) { main.removeCallbacks(grab); main.postDelayed(grab, delay) }
     }
 
     private fun removeOverlay() {
         val v = overlay ?: return
         overlay = null
-        safely("overlay removal") { getSystemService(WindowManager::class.java).removeViewImmediate(v) }
+        safely("overlay removal") { v.context.getSystemService(WindowManager::class.java).removeViewImmediate(v) }
     }
 
     companion object {
         private const val TAG = "ClipSync"
         private const val CHANNEL = "watch"
         private const val ID = 1
+
+        /** The running watcher, in the :watch process only. */
+        var instance: ClipWatchService? = null
+            private set
+
         /** After an unanswered or refused log-access prompt, do not bring it up again by ourselves for this long. */
         private const val PROMPT_AGAIN_MS = 6 * 3600_000L
 

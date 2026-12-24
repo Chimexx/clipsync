@@ -97,6 +97,14 @@ class Cfg(private val db: Db) {
     var logOk: Boolean; get() = db.get("log_ok") == "1"; set(v) = db.put("log_ok", if (v) "1" else "0")
     /** The relay no longer knows this phone (another phone was paired). Cleared by pairing again. */
     var revoked: Boolean; get() = db.get("revoked") == "1"; set(v) = db.put("revoked", if (v) "1" else "0")
+    /** When the clipboard we last looked at was set; tells a new copy from an old one. */
+    var clipStamp: Long; get() = db.get("clip_stamp")?.toLongOrNull() ?: 0; set(v) = db.put("clip_stamp", v.toString())
+    /** What auto mode did last, newest first, for the Setup screen. Never contains clip text. */
+    val activity: String get() = db.get("activity").orEmpty()
+    fun note(line: String) {
+        val at = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        db.put("activity", (listOf("$at  $line") + activity.lines().filter { it.isNotBlank() }).take(6).joinToString("\n"))
+    }
     /** Do not interrupt the user with the log-access prompt before this time. */
     var nextPromptAt: Long; get() = db.get("next_prompt")?.toLongOrNull() ?: 0; set(v) = db.put("next_prompt", v.toString())
     var beat: Long; get() = db.get("beat")?.toLongOrNull() ?: 0; set(v) = db.put("beat", v.toString())
