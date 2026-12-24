@@ -134,10 +134,12 @@ object ClipRepo {
                 if (db.hasReceived(c.id)) { done += c.id; continue }
                 try {
                     fresh += c to Crypto.decrypt(c.blob, c.id, c.from, c.ts)
+                    if (cfg.keyMismatch) cfg.keyMismatch = false
                 } catch (e: Exception) {
                     // A bad clip can never be read, so drop it. Anything else (Keystore busy) may work next time.
                     if (e !is AEADBadTagException && e !is IllegalArgumentException) { Log.w(TAG, "decrypt postponed: $e"); continue }
-                    Log.w(TAG, "dropping unreadable clip: $e")
+                    cfg.keyMismatch = true
+                    cfg.note("A clip from the Mac could not be read: the keys do not match")
                 }
                 done += c.id
             }

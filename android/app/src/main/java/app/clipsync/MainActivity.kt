@@ -101,14 +101,16 @@ class MainActivity : ComponentActivity() {
             val cfg = Cfg.of(c)
             val paired = cfg.paired; val auto = cfg.auto; val alive = ClipWatchService.isAlive(c); val logOk = cfg.logOk
             val revoked = cfg.revoked; val h = Db.of(c).history()
-            val access = ClipAccessService.enabled(c); val activity = cfg.activity
+            val access = ClipAccessService.enabled(c); val accessRuns = ClipAccessService.running(c)
+            val activity = cfg.activity; val crash = ClipApp.lastCrash(c); val mismatch = cfg.keyMismatch
             withContext(Dispatchers.Main) {
                 ui.paired = paired; ui.autoOn = auto; ui.watcherAlive = alive; ui.logOk = logOk; ui.history = h
-                ui.access = access; ui.activity = activity
+                ui.access = access; ui.accessRuns = accessRuns; ui.activity = activity; ui.crash = crash
                 ui.readLogs = checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED
                 ui.overlay = Settings.canDrawOverlays(c)
                 ui.battery = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
                 if (paired && revoked) ui.message = REVOKED
+                else if (paired && mismatch) ui.message = MISMATCH
             }
         }
     }
@@ -197,6 +199,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val MISMATCH = "Clips from the Mac cannot be read because the two keys do not match. Choose Pair phone… on the Mac and scan the new code."
         const val REVOKED = "The relay no longer accepts this phone. Pair it again with a new code from the Mac."
     }
 }

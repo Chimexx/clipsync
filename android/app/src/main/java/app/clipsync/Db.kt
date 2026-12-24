@@ -97,6 +97,8 @@ class Cfg(private val db: Db) {
     var logOk: Boolean; get() = db.get("log_ok") == "1"; set(v) = db.put("log_ok", if (v) "1" else "0")
     /** The relay no longer knows this phone (another phone was paired). Cleared by pairing again. */
     var revoked: Boolean; get() = db.get("revoked") == "1"; set(v) = db.put("revoked", if (v) "1" else "0")
+    /** The last clip from the Mac could not be decrypted. Cleared by the next good one and by pairing. */
+    var keyMismatch: Boolean; get() = db.get("key_mismatch") == "1"; set(v) = db.put("key_mismatch", if (v) "1" else "0")
     /** When the clipboard we last looked at was set; tells a new copy from an old one. */
     var clipStamp: Long; get() = db.get("clip_stamp")?.toLongOrNull() ?: 0; set(v) = db.put("clip_stamp", v.toString())
     /** What auto mode did last, newest first, for the Setup screen. Never contains clip text. */

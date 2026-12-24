@@ -1,6 +1,5 @@
 package app.clipsync
 
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -38,16 +37,16 @@ class AutoModeTest {
         val end = SystemClock.elapsedRealtime() + ms
         while (!ok()) {
             if (SystemClock.elapsedRealtime() > end) throw AssertionError(
-                "timed out: $what\nactivity:\n${Cfg.of(ctx).activity}\nlog:\n${shell("logcat -d -t 400 ClipSync:V AndroidRuntime:E *:S")}")
+                "timed out: $what\nactivity:\n${Cfg.of(ctx).activity}\n${logs()}")
             SystemClock.sleep(200)
         }
     }
 
+    private fun logs() = "crash: ${ClipApp.lastCrash(ctx)}\n${shell("logcat -d ClipSync:V AndroidRuntime:E *:S").takeLast(8000)}"
+
     private fun watcherPid() = shell("pidof app.clipsync:watch")
 
-    private fun connected() = ctx.getSystemService(AccessibilityManager::class.java)
-        .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-        .any { it.resolveInfo.serviceInfo.name == ClipAccessService::class.java.name }
+    private fun connected() = ClipAccessService.running(ctx)
 
     @Before fun setUp() {
         shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); shell("input keyevent KEYCODE_HOME")
@@ -58,6 +57,7 @@ class AutoModeTest {
         shell("settings put secure accessibility_enabled 1")
         waitFor("accessibility service connects") { connected() }
         waitFor("watcher runs") { Cfg.of(ctx).beat > 0 }
+        assertTrue(ClipAccessService.enabled(ctx) && ClipAccessService.running(ctx))
     }
 
     @After fun tearDown() { shell("settings delete secure enabled_accessibility_services") }
@@ -81,7 +81,7 @@ class AutoModeTest {
             copy("copy number $i")
             waitFor("copy $i is queued") { sent("copy number $i") == 1 }
             SystemClock.sleep(1_000)
-            assertEquals("the watcher did not crash", pid, watcherPid())
+            assertEquals("the watcher did not crash\n${logs()}", pid, watcherPid())
         }
         assertEquals(4, Db.of(ctx).outbox().size)
     }
@@ -91,7 +91,7 @@ class AutoModeTest {
         copy("from the mac", fromMac = true)
         waitFor("clip was looked at") { Cfg.of(ctx).activity.contains("Skipped") }
         SystemClock.sleep(2_000)
-        assertEquals("the watcher did not crash", pid, watcherPid())
+        assertEquals("the watcher did not crash\n${logs()}", pid, watcherPid())
         assertFalse(sent("from the mac") > 0)
         assertTrue("still connected", connected())
     }

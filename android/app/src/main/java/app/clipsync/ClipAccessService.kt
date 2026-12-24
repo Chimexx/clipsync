@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -92,8 +93,13 @@ class ClipAccessService : AccessibilityService() {
         var instance: ClipAccessService? = null
             private set
 
-        /** Whether the user has turned it on. Works in any process. */
-        fun enabled(ctx: Context): Boolean = ctx.getSystemService(AccessibilityManager::class.java)
+        /** Whether the user has turned it on. Android may still have stopped it, see [running]. Works in any process. */
+        fun enabled(ctx: Context): Boolean =
+            Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().split(':')
+                .any { ComponentName.unflattenFromString(it) == ComponentName(ctx, ClipAccessService::class.java) }
+
+        /** Whether it is on and really connected. Works in any process. */
+        fun running(ctx: Context): Boolean = ctx.getSystemService(AccessibilityManager::class.java)
             .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).orEmpty()
             .any { it.resolveInfo?.serviceInfo?.let { s -> s.packageName == ctx.packageName && s.name == ClipAccessService::class.java.name } == true }
     }

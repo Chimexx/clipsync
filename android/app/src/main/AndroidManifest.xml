@@ -15,6 +15,7 @@
     <!-- Deliberately NOT declared: POST_NOTIFICATIONS. Without it Android 13+ hides the service notification. -->
 
     <application
+        android:name=".ClipApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

@@ -431,7 +431,11 @@ class ClipWatchService : Service() {
         if (access == null && !canDraw) { note("Copy seen, but no permission to read it"); return }
         if (!unlocked()) { Log.i(TAG, "locked; will read after unlock"); return }
         var reading = false
-        val v = FocusView(access ?: this) { view -> if (!reading) { reading = true; readWhileFocused(view, 0) } }
+        val v = FocusView(access ?: this) { view ->
+            // Not right here: Android is still in the middle of handling the focus change, and closing the window
+            // inside that call crashes the process.
+            if (!reading) { reading = true; main.post { readWhileFocused(view, 0) } }
+        }
         val lp = WindowManager.LayoutParams(
             1, 1,
             if (access != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -494,7 +498,7 @@ class ClipWatchService : Service() {
     private fun removeOverlay() {
         val v = overlay ?: return
         overlay = null
-        safely("overlay removal") { v.context.getSystemService(WindowManager::class.java).removeViewImmediate(v) }
+        safely("overlay removal") { v.context.getSystemService(WindowManager::class.java).removeView(v) }
     }
 
     companion object {

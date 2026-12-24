@@ -61,9 +61,11 @@ class UiState {
     var watcherAlive by mutableStateOf(false)
     var logOk by mutableStateOf(true)
     var access by mutableStateOf(false)
+    var accessRuns by mutableStateOf(false)
+    var crash by mutableStateOf("")
     var activity by mutableStateOf("")
     /** Auto mode can notice copies, one way or the other. */
-    val detects get() = access || logOk
+    val detects get() = accessRuns || logOk
     var history by mutableStateOf(emptyList<Db.Hist>())
     var readLogs by mutableStateOf(false)
     var overlay by mutableStateOf(false)
@@ -176,7 +178,7 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                         when {
                             !s.autoOn -> "Auto off"
                             !s.watcherAlive -> "Auto starting…"
-                            !s.detects -> "Needs setup"
+                            !s.detects -> if (s.access) "Detection stopped" else "Needs setup"
                             else -> "Auto on"
                         },
                         if (s.autoOn && s.watcherAlive && s.detects) p.good else if (s.autoOn && s.watcherAlive) p.warn else p.sub, p,
@@ -189,7 +191,10 @@ private fun HomeScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes.
                     Text("Copies go to the Mac on their own in auto mode, or when you tap the Quick Settings tile, or choose Send to Mac for selected text. Clips from the Mac arrive on their own in auto mode too.", style = T.body.copy(color = p.sub))
                     Button("Sync now", p) { a.syncNow() }
                 }
-                if (s.autoOn && !s.detects) {
+                if (s.autoOn && !s.detects && s.access) {
+                    Text("“ClipSync copy detection” is on, but Android has stopped it. Turn it off and on again.", style = T.body.copy(color = p.warn))
+                    Button("Open settings", p) { a.accessSettings() }
+                } else if (s.autoOn && !s.detects) {
                     Text("One switch is missing: ClipSync cannot notice your copies yet. Turn on “ClipSync copy detection” under Installed apps.", style = T.body.copy(color = p.warn))
                     Button("Turn on", p) { a.accessSettings() }
                     Text("If it is greyed out or says “Restricted setting”: tap App info, then ⋮ at the top right, then Allow restricted settings, and try again.", style = T.small.copy(color = p.sub))
@@ -245,7 +250,7 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
             Column(Modifier.fillMaxWidth().glass(haze, p).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Copy detection", style = T.h.copy(color = p.text))
                 Text("Turn on “ClipSync copy detection” under Accessibility, Installed apps. It notices the “Copied” message and taps on “Copy”; it cannot read your screen. No computer needed, and it stays on after a restart.", style = T.body.copy(color = p.sub))
-                Check(s.access, "Copy detection on", p)
+                Check(s.accessRuns, if (s.access && !s.accessRuns) "Copy detection on, but stopped by Android" else "Copy detection on", p)
                 Check(s.battery, "Battery optimization off", p)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button("Accessibility", p) { a.accessSettings() }
@@ -254,10 +259,11 @@ private fun SetupScreen(s: UiState, a: Actions, p: Palette, haze: dev.chrisbanes
                 Text("Greyed out or “Restricted setting”? In App info tap ⋮ at the top right, then Allow restricted settings.", style = T.small.copy(color = p.sub))
             }
         }
-        if (s.activity.isNotBlank()) item {
+        if (s.activity.isNotBlank() || s.crash.isNotBlank()) item {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.row).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Recent activity", style = T.h.copy(color = p.text))
-                Text(s.activity, style = T.small.copy(color = p.sub))
+                if (s.activity.isNotBlank()) Text(s.activity, style = T.small.copy(color = p.sub))
+                if (s.crash.isNotBlank()) Text("Last crash: ${s.crash}", style = T.small.copy(color = p.warn))
             }
         }
         item {

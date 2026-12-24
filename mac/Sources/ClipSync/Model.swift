@@ -238,6 +238,8 @@ final class Model: ObservableObject {
                 finishPairing()   // the phone already uses the new keys
                 writePasteboard(text, keys: next)
                 remember(text)
+            } else {
+                pairError = "A clip from the phone could not be read. Pair the phone again."
             }
             handledIds.append(id)
             if handledIds.count > 500 { handledIds.removeFirst(handledIds.count - 500) }
