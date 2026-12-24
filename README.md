@@ -185,5 +185,6 @@ For crashes: `adb logcat -d | grep -B2 -A25 "FATAL EXCEPTION"`.
   (needs the Android SDK; the Gradle wrapper and AGP download the rest)
 * `cd mac && swift test`
 * Protocol and crypto format: `protocol/PROTOCOL.md`. Change it and the vectors together (`node protocol/gen-vectors.mjs`).
+* Current status, design rules and open points: `HANDOFF.md`
 
 Inter font: SIL Open Font License (`android/INTER_LICENSE.txt`).
