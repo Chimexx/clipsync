@@ -31,6 +31,7 @@ mac/        Swift menu bar app (SwiftPM). ./build-app.sh makes ClipSync.app
 cd mac && ./build-app.sh && open ClipSync.app
 ```
 (Needs Xcode or the Command Line Tools. No paid developer account: the app is signed ad hoc.)
+For a disk image, run `./make-dmg.sh` to get `mac/ClipSync.dmg`, then drag ClipSync to Applications.
 Or run the *Mac helper (manual)* workflow and download the zip.
 
 Menu bar icon → **Relay address…** → paste the Worker URL → **Pair phone…** shows a QR code.
