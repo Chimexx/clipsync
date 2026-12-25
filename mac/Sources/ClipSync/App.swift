@@ -24,14 +24,6 @@ struct MenuContent: View {
         Text(model.statusText)
         if let e = model.pairError { Text(e) }
         Divider()
-        if model.recent.isEmpty {
-            Text("No clips yet")
-        } else {
-            ForEach(Array(model.recent.enumerated()), id: \.offset) { _, clip in
-                Text(String(clip.replacingOccurrences(of: "\n", with: " ").prefix(48)))
-            }
-        }
-        Divider()
         Button("Pair phone…") {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "pair")

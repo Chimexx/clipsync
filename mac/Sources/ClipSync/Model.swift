@@ -17,13 +17,12 @@ private let privateTypes: Set<NSPasteboard.PasteboardType> = [
 @MainActor
 final class Model: ObservableObject {
     @Published var connected = false
-    @Published var recent: [String] = []
     @Published var qr: NSImage?
     @Published var pairError: String?
     @Published var paired = false
     @Published var pairDone = false
     @Published var autoSend: Bool { didSet { UserDefaults.standard.set(autoSend, forKey: "autoSend"); updateWatcher() } }
-    @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
+    @Published var launchAtLogin = LoginItem.isEnabled
 
     private var state: PairState?
     private var task: URLSessionWebSocketTask?
@@ -84,8 +83,10 @@ final class Model: ObservableObject {
     }
 
     func setLaunchAtLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { pairError = "Launch at login: \(error.localizedDescription)" }
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        pairError = nil
+        try? SMAppService.mainApp.unregister()   // left by older versions; would open the app a second time
+        do { if on { try LoginItem.enable() } else { try LoginItem.disable() } } catch { pairError = "Launch at login: \(error.localizedDescription)" }
+        launchAtLogin = LoginItem.isEnabled
     }
 
     func unpair() {
@@ -233,11 +234,9 @@ final class Model: ObservableObject {
         if !handledIds.contains(id) {
             if let text = try? ClipCrypto.open(blob, keys: keys, id: id, from: from, ts: ts) {
                 writePasteboard(text, keys: keys)
-                remember(text)
             } else if let next = state?.pendingKeys, let text = try? ClipCrypto.open(blob, keys: next, id: id, from: from, ts: ts) {
                 finishPairing()   // the phone already uses the new keys
                 writePasteboard(text, keys: next)
-                remember(text)
             } else {
                 pairError = "A clip from the phone could not be read. Pair the phone again."
             }
@@ -257,11 +256,6 @@ final class Model: ObservableObject {
         outbox = []   // encrypted for the phone that was just replaced
         qr = nil
         pairDone = true
-    }
-
-    private func remember(_ text: String) {
-        recent.insert(text, at: 0)
-        if recent.count > 5 { recent.removeLast(recent.count - 5) }
     }
 
     // MARK: pasteboard
@@ -308,7 +302,6 @@ final class Model: ObservableObject {
         let id = UUID().uuidString.lowercased()
         let ts = Int64(now.timeIntervalSince1970 * 1000)
         guard let blob = try? ClipCrypto.seal(text, keys: keys, id: id, from: st.device, ts: ts) else { return }
-        remember("→ " + text)
         outbox.append(Outgoing(id: id, ts: ts, fp: fp, blob: blob, created: now))
         if outbox.count > 100 { outbox.removeFirst(outbox.count - 100) }
         flushOutbox()

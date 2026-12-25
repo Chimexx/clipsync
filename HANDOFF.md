@@ -57,6 +57,7 @@ Each of these was a real bug.
 | `android/.../ClipApp.kt` | Remembers the last crash for the Setup tab |
 | `android/.../GrabActivity.kt`, `SendActivity.kt` | Quick Settings tile; "Send to Mac" in the text menu and share sheet |
 | `mac/Sources/ClipSync/Model.swift` | All Mac logic: connection, clipboard, pairing, outbox |
+| `mac/Sources/ClipSync/LoginItem.swift` | Launch at login through a LaunchAgent file (SMAppService rejects rebuilt ad hoc apps) |
 | `relay/src/user.ts` | All relay logic |
 
 ## Build, test and release

@@ -119,7 +119,7 @@ The Clips tab then shows **Auto on**. The **Clip sync** tile is optional (swipe 
 | Phone, auto mode off | Tap the Quick Settings tile, or open the app (it reads the clipboard when it comes to the front), or tap **Sync now**. |
 | Mac or phone offline | The clip waits on the relay (max 3 days) and arrives on reconnect. |
 
-Menu bar items: connection status, last five clips, Pair phone, Send clipboard to phone, **Send Mac copies
+Menu bar items: connection status, Pair phone, Send clipboard to phone, **Send Mac copies
 automatically** (off by default), **Launch at login** (off by default), Relay address, Unpair, **Quit**
 (really quits; nothing relaunches it).
 
@@ -136,6 +136,7 @@ Nothing to do: Android starts copy detection again after the first unlock.
 ### Updating
 Push to the default branch; the Android workflow builds a new signed APK. Install it over the old one (settings
 and pairing are kept). For the Mac app, pull and run `./build-app.sh` again, then quit and reopen the app.
+If you keep it in Applications, replace that copy too.
 
 ---
 
