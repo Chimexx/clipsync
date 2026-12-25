@@ -1,5 +1,6 @@
 package app.clipsync
 
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,8 +19,14 @@ import java.util.concurrent.TimeUnit
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (Cfg.of(ctx).auto) ClipWatchService.start(ctx)
-        Watchdog.schedule(ctx)
+        // Exported receiver: ignore anything but the two system broadcasts.
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        try {
+            val auto = Cfg.of(ctx).auto
+            android.util.Log.i("ClipSync", "boot/update broadcast ${intent.action}; auto=$auto")
+            if (auto) ClipWatchService.start(ctx)
+            Watchdog.schedule(ctx)
+        } catch (e: Exception) { android.util.Log.w("ClipSync", "boot: $e") }
     }
 }
 
@@ -27,7 +34,11 @@ class BootReceiver : BroadcastReceiver() {
 class Watchdog(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
         val c = applicationContext
-        if (Cfg.of(c).auto && !ClipWatchService.isAlive(c)) ClipWatchService.start(c)
+        // Safety net: anything the watcher queued but could not send before Android stopped it.
+        try {
+            ClipRepo.flush(c)
+            if (Cfg.of(c).auto) ClipWatchService.start(c)
+        } catch (e: Exception) { android.util.Log.w("ClipSync", "watchdog: $e") }
         return Result.success()
     }
 
@@ -42,6 +53,7 @@ class Watchdog(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
 }
 
 /** One-tap sync: opens a transparent activity that reads the clip while focused, sends it and collects Mac clips. */
+@SuppressLint("StartActivityAndCollapseDeprecated")
 class SyncTileService : TileService() {
     override fun onStartListening() {
         val tile = qsTile ?: return
@@ -64,7 +76,7 @@ class SyncTileService : TileService() {
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         } else {
-            @Suppress("DEPRECATION") startActivityAndCollapse(intent)
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated") startActivityAndCollapse(intent) // only below Android 14
         }
     }
 }

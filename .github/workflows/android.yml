@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
     paths: ["android/**", "protocol/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", "protocol/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -38,8 +40,27 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Unit tests (crypto vectors)
+      - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
+
+      # Runs the real watcher on Android 15. A build that crashes or misses copies is not published.
+      - name: Allow the emulator to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Auto mode test on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 25
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          working-directory: android
+          script: ./gradlew --no-daemon connectedDebugAndroidTest
+      - name: Emulator test report
+        if: failure()
+        run: find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} + | head -c 20000
 
       - name: Build release APK
         env:
@@ -54,7 +75,7 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish to the android-latest release
-        if: steps.ks.outputs.signed == 'true'
+        if: steps.ks.outputs.signed == 'true' && github.ref == 'refs/heads/master'   # test builds never replace the release
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: .

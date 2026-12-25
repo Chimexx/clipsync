@@ -47,6 +47,9 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
 
     fun dropOutbox(id: String) { writableDatabase.delete("outbox", "id=?", arrayOf(id)) }
 
+    /** Clips the relay would have expired anyway. */
+    fun pruneOutbox(olderThanMs: Long) { writableDatabase.delete("outbox", "created < ?", arrayOf(olderThanMs.toString())) }
+
     // ---- history (local only, newest 50) ----------------------------------
     data class Hist(val id: String, val dir: String, val text: String, val ts: Long)
 
@@ -62,8 +65,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx.applicationCon
         buildList { while (it.moveToNext()) add(Hist(it.getString(0), it.getString(1), it.getString(2), it.getLong(3))) }
     }
 
+    fun hasReceived(id: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM history WHERE id=? AND dir='in'", arrayOf(id)).use { it.moveToFirst() }
+
     fun wipe() {
-        writableDatabase.execSQL("DELETE FROM kv"); writableDatabase.execSQL("DELETE FROM outbox"); writableDatabase.execSQL("DELETE FROM history")
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (t in listOf("kv", "outbox", "history")) db.execSQL("DELETE FROM $t")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     companion object {
@@ -83,6 +94,18 @@ class Cfg(private val db: Db) {
     var lastRecvAt: Long; get() = db.get("recv_at")?.toLongOrNull() ?: 0; set(v) = db.put("recv_at", v.toString())
     var lastSentFp: String?; get() = db.get("sent_fp"); set(v) = set("sent_fp", v)
     var lastSentAt: Long; get() = db.get("sent_at")?.toLongOrNull() ?: 0; set(v) = db.put("sent_at", v.toString())
+    /** The relay no longer knows this phone (another phone was paired). Cleared by pairing again. */
+    var revoked: Boolean; get() = db.get("revoked") == "1"; set(v) = db.put("revoked", if (v) "1" else "0")
+    /** The last clip from the Mac could not be decrypted. Cleared by the next good one and by pairing. */
+    var keyMismatch: Boolean; get() = db.get("key_mismatch") == "1"; set(v) = db.put("key_mismatch", if (v) "1" else "0")
+    /** When the clipboard we last looked at was set; tells a new copy from an old one. */
+    var clipStamp: Long; get() = db.get("clip_stamp")?.toLongOrNull() ?: 0; set(v) = db.put("clip_stamp", v.toString())
+    /** What auto mode did last, newest first, for the Setup screen. Never contains clip text. */
+    val activity: String get() = db.get("activity").orEmpty()
+    fun note(line: String) {
+        val at = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        db.put("activity", (listOf("$at  $line") + activity.lines().filter { it.isNotBlank() }).take(6).joinToString("\n"))
+    }
     var beat: Long; get() = db.get("beat")?.toLongOrNull() ?: 0; set(v) = db.put("beat", v.toString())
 
     val paired: Boolean get() = relay != null && user != null && device != null && token != null && Crypto.hasKeys()

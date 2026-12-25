@@ -12,9 +12,27 @@ struct PairState: Codable {
     var encKey: String   // base64url
     var fpKey: String    // base64url
 
-    var keys: ClipCrypto.Keys? {
-        guard let e = ClipCrypto.unb64u(encKey), let f = ClipCrypto.unb64u(fpKey) else { return nil }
+    /// Keys from a pairing code that no phone has scanned yet. The current keys stay in use until one does,
+    /// so opening "Pair phone…" and closing it again does not break the phone that is already paired.
+    struct Pending: Codable {
+        var encKey: String
+        var fpKey: String
+        var pairHash: String   // SHA-256 of the pairing token; the relay names it when the phone has paired
+    }
+    var pending: Pending?
+
+    var keys: ClipCrypto.Keys? { Self.keys(encKey, fpKey) }
+    var pendingKeys: ClipCrypto.Keys? { pending.flatMap { Self.keys($0.encKey, $0.fpKey) } }
+
+    private static func keys(_ enc: String, _ fp: String) -> ClipCrypto.Keys? {
+        guard let e = ClipCrypto.unb64u(enc), let f = ClipCrypto.unb64u(fp) else { return nil }
         return ClipCrypto.Keys(encData: e, fpData: f)
+    }
+
+    /// The phone has scanned the code: switch to its keys.
+    mutating func promotePending() {
+        guard let p = pending else { return }
+        encKey = p.encKey; fpKey = p.fpKey; pending = nil
     }
 }
 
